@@ -315,6 +315,15 @@ export default async function handler(req, res) {
   }
   const assinado = assinaturaMetaValida(req, corpoBruto);
 
+  // Com o App Secret configurado, só a Meta entra: um POST sem assinatura válida
+  // nunca chega ao atendimento (evita gastar a API com pedidos forjados).
+  const temSegredo = Boolean((process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET || '').trim());
+  const modoTeste = req.query?.mode === 'test' || req.body?.mode === 'test';
+  if (temSegredo && !assinado && !modoTeste) {
+    console.warn('Webhook: assinatura inválida, pedido ignorado');
+    return res.status(401).send('assinatura inválida');
+  }
+
   // ===== MODO TESTE (simulador sem Meta API) =====
   const isTest = req.query?.mode === 'test' || req.body?.mode === 'test';
   if (isTest) {
