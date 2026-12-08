@@ -195,20 +195,44 @@ async function marcarComoLida(messageId) {
 // Se VIVIANNE_PERSONAL_NUMBER estiver configurado no Vercel, envia para lá.
 // Caso contrário, registamos no log de actividade e no Supabase (que já é feito).
 
+async function avisarPorEmail(assunto, texto) {
+  const chave = (process.env.RESEND_API_KEY || '').trim();
+  const para = (process.env.VIVIANNE_EMAIL || 'viv.saraiva@gmail.com').trim();
+  if (!chave) return { ok: false, error: 'sem RESEND_API_KEY' };
+  try {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${chave}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: 'WhatsApp de vendas <feedback@seteecos.com>', to: para, subject: assunto, text: texto }),
+    });
+    return r.ok ? { ok: true } : { ok: false, error: `resend ${r.status}` };
+  } catch (e) { return { ok: false, error: e.message }; }
+}
+
+/**
+ * Avisa a Vivianne. Devolve { ok, via }: ok só é verdadeiro se o aviso chegou mesmo a sair.
+ * Primeiro pelo WhatsApp pessoal (só passa se ela tiver falado com o número nas últimas 24 h);
+ * se a Meta recusar, segue por email, para ela não ter de escrever ao bot todos os dias.
+ */
 async function notificarVivianne(clienteNumero, clienteNome, contexto, vendas = false) {
   const personalNumber = (process.env.VIVIANNE_PERSONAL_NUMBER || '').trim();
 
   logActivity('coach_notify', { cliente: clienteNumero, nome: clienteNome, contexto });
 
+  const msg = vendas
+    ? `*WhatsApp de vendas: precisa de ti*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nPara responderes pelo número da marca, escreve aqui:\n${clienteNumero} a tua mensagem`
+    : `*Nova mensagem Sete Ecos*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nResponde directamente à cliente no WhatsApp.`;
+
   if (personalNumber && personalNumber !== COACH_NUMERO) {
-    const msg = vendas
-      ? `*WhatsApp de vendas: precisa de ti*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nPara responderes pelo número da marca, escreve aqui:\n${clienteNumero} a tua mensagem`
-      : `*Nova mensagem Sete Ecos*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nResponde directamente à cliente no WhatsApp.`;
-    await enviarMensagem(personalNumber, msg);
-  } else {
-    // Sem número pessoal configurado — log apenas (Supabase já regista)
-    console.log('Coach notify (sem envio — mesmo número):', clienteNumero, clienteNome, contexto);
+    const r = await enviarMensagem(personalNumber, msg);
+    if (r?.ok) return { ok: true, via: 'whatsapp' };
+    console.warn('Aviso por WhatsApp recusado:', r?.error);
   }
+  const e = await avisarPorEmail(`WhatsApp de vendas: ${clienteNome || '+' + clienteNumero} precisa de ti`,
+    msg.replace(/\*/g, '') + '\n\nSe o WhatsApp não te deixar responder com o atalho, abre o WhatsApp Business do número da marca.');
+  if (e.ok) return { ok: true, via: 'email' };
+  console.error('Aviso à Vivianne falhou por todos os canais:', e.error);
+  return { ok: false, via: null };
 }
 
 // ===== CORPO EM BRUTO (para verificar a assinatura da Meta) =====
@@ -459,8 +483,10 @@ export default async function handler(req, res) {
       const reenc = lerReencaminhamento(message.text?.body || '');
       if (reenc) {
         const r = await enviarMensagem(reenc.para, reenc.texto);
-        logMensagem({ telefone: reenc.para, nome: '', mensagemIn: '[resposta da Vivianne]', mensagemOut: reenc.texto,
-          chave: 'vivianne_manual', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
+        // só fica como enviada se a Meta aceitou; recusada fica registada como tal
+        logMensagem({ telefone: reenc.para, nome: '', mensagemIn: '[resposta da Vivianne]',
+          mensagemOut: r.ok ? reenc.texto : `[NÃO ENVIADA: ${r.error || 'erro'}] ${reenc.texto}`,
+          chave: r.ok ? 'vivianne_manual' : 'vivianne_manual_falhou', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
         await enviarMensagem(pessoal, r.ok ? `Enviado para +${reenc.para}.` : `Não consegui enviar para +${reenc.para} (${r.error || 'erro'}). Se a pessoa não escreveu nas últimas 24 horas, o WhatsApp só deixa responder com um modelo aprovado.`);
       } else {
         await enviarMensagem(pessoal, 'Para responderes a alguém pelo número da marca, começa pelo número dessa pessoa, tudo junto e sem espaços, e depois a mensagem. Exemplo:\n258841234567 Olá, já vi o teu pedido.');
@@ -483,21 +509,25 @@ export default async function handler(req, res) {
     // toda a gente é atendida aqui. O robô antigo da Sete Ecos e as atualizações de plano saíram.
     const textoIn = (message.text?.body || '').trim();
     if (!textoIn) {
-      await enviarMensagem(from, RESPOSTA_MEDIA);
-      logMensagem({ telefone: from, nome, mensagemIn: `[${messageType}]`, mensagemOut: RESPOSTA_MEDIA,
-        chave: 'vendas_media', notificouCoach: true, canal: 'whatsapp-vendas' }).catch(() => {});
-      notificarVivianne(from, nome, `Enviou ${messageType}.`, true).catch(() => {});
+      const env = await enviarMensagem(from, RESPOSTA_MEDIA);
+      const av = await notificarVivianne(from, nome, `Enviou ${messageType}.`, true).catch(() => ({ ok: false }));
+      await logMensagem({ telefone: from, nome, mensagemIn: `[${messageType}]`,
+        mensagemOut: env.ok ? RESPOSTA_MEDIA : `[NÃO ENVIADA: ${env.error || 'erro'}] ${RESPOSTA_MEDIA}`,
+        chave: 'vendas_media', notificouCoach: Boolean(av.ok), canal: 'whatsapp-vendas' }).catch(() => {});
       return res.status(200).send('OK');
     }
     let resposta = RESPOSTA_RECURSO, passar = true, erro = null;
     try { ({ resposta, passar } = await responderVendas({ telefone: from, nome, texto: textoIn })); }
     catch (e) { erro = e.message; console.error('Atendimento de vendas falhou:', e.message); }
-    await enviarMensagem(from, resposta);
-    logMensagem({ telefone: from, nome, mensagemIn: textoIn, mensagemOut: resposta,
-      chave: erro ? 'vendas_erro' : (passar ? 'vendas_passar' : 'vendas'), notificouCoach: passar, canal: 'whatsapp-vendas' }).catch(() => {});
+    const env = await enviarMensagem(from, resposta);
+    // notificouCoach = o aviso SAIU mesmo; um pedido passado com aviso falhado fica visível no painel
+    let av = { ok: false };
     if (passar) {
-      notificarVivianne(from, nome, `Mensagem: "${textoIn.slice(0, 500)}"\nRespondi: "${resposta.slice(0, 300)}"${erro ? '\n(o atendimento automático falhou)' : ''}`, true).catch(() => {});
+      av = await notificarVivianne(from, nome, `Mensagem: "${textoIn.slice(0, 500)}"\nRespondi: "${resposta.slice(0, 300)}"${erro ? '\n(o atendimento automático falhou)' : ''}`, true).catch(() => ({ ok: false }));
     }
+    await logMensagem({ telefone: from, nome, mensagemIn: textoIn,
+      mensagemOut: env.ok ? resposta : `[NÃO ENVIADA: ${env.error || 'erro'}] ${resposta}`,
+      chave: erro ? 'vendas_erro' : (passar ? 'vendas_passar' : 'vendas'), notificouCoach: Boolean(av.ok), canal: 'whatsapp-vendas' }).catch(() => {});
     return res.status(200).send('OK');
   } catch (error) {
     console.error('Erro no webhook WhatsApp Meta:', error);

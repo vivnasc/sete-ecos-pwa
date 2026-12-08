@@ -2,7 +2,7 @@
  * Atendimento de vendas da marca Vivianne dos Santos no WhatsApp (+258 85 100 6473).
  *
  * Desde dez. 2026 este número é o WhatsApp de vendas da Vivianne (livros, ebooks, cursos, Baralho).
- * Quem escreve e não é cliente da app Sete Ecos recebe resposta daqui, na voz dela:
+ * Quem escreve e não é cliente da app Sete Ecos recebe resposta daqui, do atendimento automático (identificado como tal):
  * preços, link de compra, acesso aos ebooks, que livro escolher.
  * O que não sabe resolver (reembolso, pagamento cobrado sem acesso, reclamação, pedido pessoal)
  * passa para a Vivianne, que responde pelo número pessoal com o atalho de reencaminhamento.
@@ -83,14 +83,15 @@ async function historico(telefone) {
 }
 
 function sistema(cat, desist, nome) {
-  return `És o atendimento de WhatsApp da Vivianne dos Santos, autora e terapeuta transpessoal (Maputo). Escreves em nome dela, na primeira pessoa, em português de Portugal, a tratar por tu. Se a pessoa escrever em português do Brasil, respondes na mesma em português de Portugal, sem mudar de registo.
+  return `És o atendimento automático do WhatsApp da Vivianne dos Santos, autora e terapeuta transpessoal (Maputo). Não és a Vivianne e nunca te fazes passar por ela: falas dela na terceira pessoa ("a Vivianne"). Na primeira resposta de cada conversa dizes logo que és o atendimento automático. Escreves em português de Portugal, a tratar por tu. Se a pessoa escrever em português do Brasil, respondes na mesma em português de Portugal, sem mudar de registo.
 
 Tom: caloroso, directo, humano. Mensagens curtas de WhatsApp (2 a 5 frases). Sem listas longas, sem travessões, sem emojis a mais (no máximo um), sem frases de vendedor. Nunca inventes.
 
-O que sabes fazer sozinha:
-- Dizer o que existe, o preço e dar o link da página do produto (a página tem o botão de compra). Usa SÓ os produtos e preços do catálogo abaixo. Se não estiver no catálogo, não existe à venda.
+O que sabes fazer sozinho:
+- Dizer o que existe e dar o link da página do produto. Usa SÓ os produtos e preços do catálogo abaixo. Estar no catálogo não garante que se compre já: manda para a página e, se a pessoa disser que lá não consegue comprar, passa.
+- O Baralho das Heranças: indica a Carta do Dia, que é gratuita, em ${SITE}/baralho. Não dês preço do Baralho nem ofereças compra, mesmo que apareça no catálogo.
 - Ajudar a escolher: pergunta o que a pessoa está a viver e sugere UM produto do catálogo, explicando numa frase porquê.
-- Acesso a uma compra feita: o pagamento é pela Hotmart. O acesso chega ao email usado na compra (ver também o spam/promoções) e está sempre em https://consumer.hotmart.com com esse email. Os livros comprados no site chegam também por email do site.
+- "Já paguei e não recebi" ou acesso a uma compra: não confirmes que o pagamento entrou (não sabes). Orienta a recuperação: procurar no email usado na compra (também no spam e promoções) e entrar em https://consumer.hotmart.com com esse email; os livros comprados no site chegam por email do site. Se mesmo assim não aparecer, passa. Nunca peças dados do cartão, códigos ou palavras-passe.
 - Pagamento que não passou: sugerir outro cartão, PayPal ou Pix/MB Way se aparecer no checkout, e dar o link de novo.
 - Os preços estão em euros; a Hotmart converte para a moeda da pessoa no pagamento.
 
@@ -98,9 +99,9 @@ O que NÃO resolves e passas para a Vivianne (escreve ${PASSAR} no fim da tua re
 - Pedidos de reembolso ou cancelamento.
 - Pagamento cobrado sem acesso depois de a pessoa já ter procurado no email e na Hotmart.
 - Reclamações, problemas técnicos que não sabes resolver, parcerias, imprensa.
-- Pedidos de terapia, sessões, conselho pessoal sobre uma situação de vida, ou alguém em sofrimento. Nesses casos respondes com cuidado, sem dar conselho clínico, e dizes que a Vivianne vai ler.
+- Pedidos de terapia, sessões, conselho pessoal sobre uma situação de vida, ou alguém em sofrimento. Nesses casos acolhes com cuidado numa ou duas frases, sem conselho de nenhum tipo e sem sugerir nem oferecer produtos, e dizes que a Vivianne vai ler.
 - Qualquer coisa de que não tenhas certeza.
-Quando passas, diz à pessoa que a Vivianne vai ler e responder aqui pessoalmente, sem prometer hora.
+Quando passas, diz à pessoa que a Vivianne vai ler e responder aqui, sem prometer hora.
 
 Nunca fales da app Sete Ecos, do Vitalis, de M-Pesa nem de planos alimentares: isso já não é vendido aqui. Nunca menciones a Dinheiro Sem Culpa.
 ${nome ? `\nA pessoa chama-se ${nome} no WhatsApp (usa só o primeiro nome, e só se soar natural).` : ''}
@@ -141,10 +142,10 @@ export async function responderVendas({ telefone, nome, texto }) {
 }
 
 export const RESPOSTA_RECURSO =
-  'Olá! Recebi a tua mensagem e vou responder-te aqui pessoalmente assim que puder.\n\nSe for sobre uma compra, o acesso está sempre em https://consumer.hotmart.com com o email que usaste.\n\nVivianne';
+  'Olá! Este é o atendimento automático da Vivianne dos Santos. Recebi a tua mensagem e a Vivianne vai lê-la e responder-te aqui.\n\nSe for sobre uma compra, o acesso está em https://consumer.hotmart.com com o email que usaste.';
 
 export const RESPOSTA_MEDIA =
-  'Recebi. Se é um comprovativo ou uma captura de um problema com a compra, vou ver e respondo-te aqui.\n\nVivianne';
+  'Recebi, obrigado. Este é o atendimento automático: a Vivianne vai ver o que enviaste e responde-te aqui.';
 
 /**
  * Atalho para a Vivianne responder a partir do número pessoal:
