@@ -1081,6 +1081,13 @@ async function handleTemplates(req, res, action, token) {
   }
 
   // Status
+  // estado de TODOS os modelos da conta (só leitura): nome, estado, categoria
+  if (action === 'templates-estado') {
+    const result = await listarTemplatesMeta(token, wabaId);
+    if (!result.ok) return res.status(500).json({ error: result.error });
+    return res.status(200).json(result.templates.map(t => ({ nome: t.name, estado: t.status, categoria: t.category, motivo: t.rejected_reason || null })));
+  }
+
   if (action === 'templates-status') {
     const result = await listarTemplatesMeta(token, wabaId);
     if (!result.ok) return res.status(500).json({ error: result.error });
