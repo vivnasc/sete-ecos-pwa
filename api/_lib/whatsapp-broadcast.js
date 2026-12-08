@@ -335,16 +335,20 @@ export async function enviarMensagemWA(para, texto, options = {}) {
 export async function listarContactosWA(supabase) {
   const { data: mensagens, error } = await supabase
     .from('chatbot_mensagens')
-    .select('telefone, nome, chave_detectada, created_at')
+    .select('telefone, nome, chave_detectada, created_at, canal')
     .order('created_at', { ascending: false });
 
   if (error) throw new Error(`Erro ao buscar contactos: ${error.message}`);
+
+  // Quem falou com o atendimento de vendas (dez. 2026) nunca entra nas campanhas antigas da Sete Ecos.
+  const deVendas = new Set((mensagens || []).filter((m) => m.canal === 'whatsapp-vendas').map((m) => m.telefone));
 
   const contactosMap = new Map();
 
   for (const msg of mensagens || []) {
     const tel = msg.telefone;
     if (!tel || tel === 'teste-simulador' || tel === 'desconhecido') continue;
+    if (deVendas.has(tel)) continue;
 
     if (!contactosMap.has(tel)) {
       contactosMap.set(tel, {
