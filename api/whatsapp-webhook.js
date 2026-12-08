@@ -19,7 +19,7 @@
 import crypto from 'node:crypto';
 import { gerarResposta, COACH_NUMERO } from './_lib/chatbot-respostas.js';
 import { logMensagem } from './_lib/chatbot-log.js';
-import { responderVendas, RESPOSTA_RECURSO, RESPOSTA_MEDIA, lerReencaminhamento } from './_lib/atendimento-vendas.js';
+import { responderVendas, RESPOSTA_RECURSO, RESPOSTA_MEDIA, lerReencaminhamento, ehMensagemDeSistema } from './_lib/atendimento-vendas.js';
 
 const VERIFY_TOKEN = (process.env.WHATSAPP_VERIFY_TOKEN || 'seteecos2026').trim();
 const ACCESS_TOKEN = () => (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
@@ -489,7 +489,20 @@ export default async function handler(req, res) {
     const pessoal = (process.env.VIVIANNE_PERSONAL_NUMBER || '').replace(/[^0-9]/g, '');
     if (pessoal && from === pessoal && assinado) {
       marcarComoLida(messageId).catch(() => {});
-      const reenc = lerReencaminhamento(message.text?.body || '');
+      // "teste ..." : a Vivianne fala com o atendimento como se fosse uma cliente
+      const corpoTxt = (message.text?.body || '').trim();
+      const mTeste = corpoTxt.match(/^teste[:\s]+([\s\S]+)$/i);
+      if (mTeste) {
+        let resp = RESPOSTA_RECURSO, passarT = false, erroT = null;
+        try { ({ resposta: resp, passar: passarT } = await responderVendas({ telefone: 'teste-vivianne', nome: '', texto: mTeste[1].trim() })); }
+        catch (e) { erroT = e.message; }
+        const envT = await enviarMensagem(from, `${resp}${passarT ? '\n\n(teste: aqui passava para ti)' : ''}${erroT ? `\n\n(teste: o atendimento falhou: ${erroT.slice(0, 120)})` : ''}`);
+        await logMensagem({ telefone: 'teste-vivianne', nome: 'teste', mensagemIn: mTeste[1].trim(),
+          mensagemOut: envT.ok ? resp : `[NÃO ENVIADA: ${envT.error || 'erro'}] ${resp}`,
+          chave: erroT ? 'teste_erro' : 'teste', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
+        return res.status(200).send('OK');
+      }
+      const reenc = lerReencaminhamento(corpoTxt);
       if (reenc) {
         const r = await enviarMensagem(reenc.para, reenc.texto);
         // só fica como enviada se a Meta aceitou; recusada fica registada como tal
@@ -523,6 +536,12 @@ export default async function handler(req, res) {
       await logMensagem({ telefone: from, nome, mensagemIn: `[${messageType}]`,
         mensagemOut: env.ok ? RESPOSTA_MEDIA : `[NÃO ENVIADA: ${env.error || 'erro'}] ${RESPOSTA_MEDIA}`,
         chave: 'vendas_media', notificouCoach: Boolean(av.ok), canal: 'whatsapp-vendas' }).catch(() => {});
+      return res.status(200).send('OK');
+    }
+    // códigos de verificação e avisos automáticos (Instagram, Meta, bancos): guardam-se, sem resposta
+    if (ehMensagemDeSistema(textoIn)) {
+      await logMensagem({ telefone: from, nome, mensagemIn: textoIn, mensagemOut: '[sem resposta: mensagem automática]',
+        chave: 'vendas_sistema', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
       return res.status(200).send('OK');
     }
     let resposta = RESPOSTA_RECURSO, passar = true, erro = null;

@@ -40,16 +40,34 @@ function sb() {
 
 const pagina = (slug) => `${SITE}${PAGINA_DA_CASA[slug] ?? `/loja/${slug}`}`;
 
+// a descrição do produto, sem a linha técnica do topo nem a assinatura, numa só linha
+function resumo(descricao) {
+  if (!descricao) return '';
+  const linhas = String(descricao).split('\n').map((l) => l.trim()).filter(Boolean)
+    .filter((l, i) => !(i === 0 && /palavras|PDF/i.test(l)))
+    .filter((l) => !/^Por Vivianne dos Santos\.?$/i.test(l));
+  const t = linhas.join(' ').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+  return t.length > 700 ? `${t.slice(0, 700).replace(/\s\S*$/, '')}…` : t;
+}
+
+// códigos de verificação e avisos automáticos de plataformas: não são clientes
+export function ehMensagemDeSistema(texto) {
+  const t = String(texto || '');
+  return /\b\d{4,8}\b|\b\d{3}[- ]\d{3}\b/.test(t) && /(c[oó]digo|code|c[oó]d\.)/i.test(t) && /(n[aã]o (o )?partilhes|n[aã]o compartilhe|don.t share|do not share|verifica|confirma)/i.test(t);
+}
+
 let _catalogo = { em: 0, texto: '' };
 async function catalogo() {
   if (_catalogo.texto && Date.now() - _catalogo.em < 10 * 60 * 1000) return _catalogo.texto;
   const db = sb();
   if (!db) return '';
   const { data, error } = await db.from('produtos')
-    .select('slug,titulo,subtitulo,preco,badge').eq('publicado', true).order('ordem');
+    .select('slug,titulo,subtitulo,preco,badge,descricao').eq('publicado', true).order('ordem');
   if (error || !data?.length) return _catalogo.texto;
-  const linhas = data.map((p) =>
-    `- ${p.titulo}${p.subtitulo ? ` (${p.subtitulo})` : ''} · ${p.preco || 'preço na página'} · ${p.badge || ''} · ${pagina(p.slug)}`);
+  const linhas = data.map((p) => {
+    const sobre = resumo(p.descricao);
+    return `- ${p.titulo}${p.subtitulo ? ` (${p.subtitulo})` : ''} · ${p.preco || 'preço na página'} · ${p.badge || ''} · ${pagina(p.slug)}${sobre ? `\n  Sobre: ${sobre}` : ''}`;
+  });
   _catalogo = { em: Date.now(), texto: linhas.join('\n') };
   return _catalogo.texto;
 }
@@ -85,6 +103,25 @@ async function historico(telefone) {
 function sistema(cat, desist, nome) {
   return `És o atendimento automático do WhatsApp da Vivianne dos Santos, autora e terapeuta transpessoal (Maputo). Não és a Vivianne e nunca te fazes passar por ela: falas dela na terceira pessoa ("a Vivianne"). Na primeira resposta de cada conversa dizes logo que és o atendimento automático. Escreves em português de Portugal, a tratar por tu. Se a pessoa escrever em português do Brasil, respondes na mesma em português de Portugal, sem mudar de registo.
 
+Quem é a Vivianne (para falares do trabalho dela com conhecimento, sem copiar à letra):
+Autora de seis livros. Escreve sobre o que herdamos da família sem escolher: a forma como amamos, como nos calamos, como fugimos quando alguém se aproxima demais, o medo, o preço de ser mulher e o sagrado. Estuda isto em seis pós-graduações que se cruzam (constelação familiar sistémica, psicologia transpessoal, psicologia e espiritualidade, neurociências do desenvolvimento, neurociências cognitivas e neuropsicanálise). Não vende receitas: mostra o caminho para cada pessoa se bastar. Os ebooks são curtos (PDF) e cada um trata um padrão concreto: mães, padrões no amor, dinheiro e prosperidade, o lugar na família, a força que virou armadura, o trabalho. Os guias são exercícios práticos mais curtos.
+
+Livros com página própria no site (além do catálogo):
+- Os Sete Véus, o livro-pilar: vê o que te prende, solta o que te faz repetir. ${SITE}/os-sete-veus
+- Os 7 Sinais de Desencaixe: o problema nunca foi pertencer, era o preço da pertença. ${SITE}/os-7-sinais
+- A Taxa (sabotagem horizontal): quando a frase que te trava vem de quem te ama. ${SITE}/a-taxa
+- As Sete Faces do Medo: como o medo construiu as nossas escolhas, relações e vidas. ${SITE}/as-sete-faces-do-medo
+- A Grande Transição: o que uma geração não pôde chorar, a seguinte carrega. ${SITE}/a-grande-transicao
+- O Sagrado É Simples: oferta, gratuito. ${SITE}/o-sagrado-e-simples
+Destes, só dás preço se estiver no catálogo; senão, o preço está na página.
+
+Como guiar uma compra, de forma fluida:
+1. Se a pessoa não sabe o que quer, faz UMA pergunta sobre o que está a viver (não um questionário).
+2. Recomenda UM produto, usando o "Sobre" do catálogo para explicar numa ou duas frases porque é para ela, com as palavras da situação dela. Se houver um segundo muito próximo, podes nomeá-lo numa linha.
+3. Dá o preço e o link da página. Explica o passo: na página carrega em comprar, o pagamento abre ali mesmo (Hotmart: cartão, PIX, ou o que aparecer para o país dela), e o PDF chega ao email logo a seguir.
+4. Se ela hesitar, responde à dúvida concreta (o que tem dentro, quanto tempo leva a ler, se serve para o caso dela) sem pressionar. Nunca inventes conteúdo que não esteja no "Sobre".
+5. Depois de comprar, se disser que não recebeu, segue o caso "já paguei" abaixo.
+
 Tom: caloroso, directo, humano. Mensagens curtas de WhatsApp (2 a 5 frases). Sem listas longas, sem travessões, sem emojis a mais (no máximo um), sem frases de vendedor. Nunca inventes.
 
 O que sabes fazer sozinho:
@@ -107,7 +144,7 @@ Nunca fales da app Sete Ecos, do Vitalis, de M-Pesa nem de planos alimentares: i
 ${nome ? `\nA pessoa chama-se ${nome} no WhatsApp (usa só o primeiro nome, e só se soar natural).` : ''}
 ${desist ? `\nContexto: esta pessoa começou a comprar "${desist.produto ?? 'um produto'}" no site e não terminou${desist.comprou_em ? ', mas depois comprou' : ''}. Pode estar a responder à mensagem sobre isso.` : ''}
 
-Catálogo (título · preço · página):
+Catálogo (título · preço · página, e o que tem dentro):
 ${cat || '(catálogo indisponível neste momento: não dês preços, diz que a Vivianne confirma e passa)'}`;
 }
 
@@ -130,7 +167,7 @@ export async function responderVendas({ telefone, nome, texto }) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': chave, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({ model: MODELO, max_tokens: 500, system: sistema(cat, desist, nome), messages: mensagens }),
+    body: JSON.stringify({ model: MODELO, max_tokens: 500, system: [{ type: 'text', text: sistema(cat, desist, nome), cache_control: { type: 'ephemeral' } }], messages: mensagens }),
   });
   if (!r.ok) throw new Error(`Anthropic ${r.status} ${(await r.text().catch(() => '')).slice(0, 200)}`);
   const data = await r.json();
