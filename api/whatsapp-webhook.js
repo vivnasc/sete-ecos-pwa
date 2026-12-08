@@ -16,17 +16,8 @@
  * - WHATSAPP_PHONE_NUMBER_ID: ID do número no Meta Business
  */
 
-import { gerarResposta, COACH_NUMERO, NOMES_CHAVES, getSessao, atualizarSessao } from './_lib/chatbot-respostas.js';
+import { gerarResposta, COACH_NUMERO } from './_lib/chatbot-respostas.js';
 import { logMensagem } from './_lib/chatbot-log.js';
-import {
-  lookupUserByPhone,
-  lookupUserByEmail,
-  atualizarPeso,
-  atualizarRestricoes, parseRestricoes,
-  atualizarActividade, parseActividade,
-  atualizarRefeicoes, parseRefeicoes,
-  atualizarObjetivo, parseObjetivo,
-} from './_lib/wa-plano-update.js';
 import { responderVendas, RESPOSTA_RECURSO, RESPOSTA_MEDIA, lerReencaminhamento } from './_lib/atendimento-vendas.js';
 
 const VERIFY_TOKEN = (process.env.WHATSAPP_VERIFY_TOKEN || 'seteecos2026').trim();
@@ -217,229 +208,6 @@ async function notificarVivianne(clienteNumero, clienteNome, contexto, vendas = 
     // Sem número pessoal configurado — log apenas (Supabase já regista)
     console.log('Coach notify (sem envio — mesmo número):', clienteNumero, clienteNome, contexto);
   }
-}
-
-// ===== ATUALIZAÇÃO DE PLANO VIA WHATSAPP =====
-
-const NIVEIS_NOMES = {
-  'sedentaria': 'Sedentária',
-  'leve': 'Leve (1-3x/semana)',
-  'moderada': 'Moderada (3-5x/semana)',
-  'intensa': 'Intensa (5+x/semana)',
-};
-
-const RESTRICOES_NOMES = {
-  'halal': 'Halal',
-  'sem_lactose': 'Sem lactose',
-  'sem_gluten': 'Sem glúten',
-  'vegetariano': 'Vegetariano',
-  'vegano': 'Vegano',
-};
-
-const OBJETIVOS_NOMES = {
-  'emagrecer': 'Emagrecer',
-  'ganhar_massa': 'Ganhar massa muscular',
-  'melhorar_saude': 'Melhorar saúde',
-  'ganhar_energia': 'Ganhar energia',
-};
-
-async function handlePlanoUpdate(telefone, nome, chave, dados, msgBody) {
-  // Confirmação: sim
-  if (chave === 'confirmar_plano_sim') {
-    const sessao = getSessao(telefone);
-    if (!sessao?.acaoPendente) {
-      return 'Não há nenhuma atualização pendente. Escreve o que queres mudar (ex: "peso 72kg", "sem glúten", "4 refeições").';
-    }
-
-    const { tipo, userId, valor } = sessao.acaoPendente;
-
-    // Executar a atualização dos dados (sem regenerar plano — a coach decide quando)
-    let resultado;
-    let descricao = '';
-    if (tipo === 'peso') {
-      resultado = await atualizarPeso(userId, valor);
-      descricao = `Peso atualizado para *${valor}kg*`;
-    } else if (tipo === 'restricoes') {
-      resultado = await atualizarRestricoes(userId, valor.restricoes, valor.remover);
-      descricao = `Restrições ${valor.remover ? 'removidas' : 'adicionadas'}`;
-    } else if (tipo === 'actividade') {
-      resultado = await atualizarActividade(userId, valor);
-      descricao = `Atividade atualizada para *${NIVEIS_NOMES[valor] || valor}*`;
-    } else if (tipo === 'refeicoes') {
-      resultado = await atualizarRefeicoes(userId, valor);
-      descricao = `Refeições atualizadas para *${valor}x/dia*`;
-    } else if (tipo === 'objetivo') {
-      resultado = await atualizarObjetivo(userId, valor);
-      descricao = `Objetivo atualizado para *${OBJETIVOS_NOMES[valor] || valor}*`;
-    }
-
-    if (!resultado?.ok) {
-      sessao.acaoPendente = null;
-      return `Houve um erro ao atualizar: ${resultado?.error || 'erro desconhecido'}.\n\nTenta de novo ou escreve *vivianne*.`;
-    }
-
-    // Limpar ação pendente
-    sessao.acaoPendente = null;
-
-    return `${descricao} ✅\n\nOs teus dados foram guardados. A Vivianne vai rever e atualizar o teu plano em breve.\n\nSe precisares de mais alguma coisa, escreve aqui!`;
-  }
-
-  // Confirmação: não
-  if (chave === 'confirmar_plano_nao') {
-    const sessao = getSessao(telefone);
-    if (sessao) sessao.acaoPendente = null;
-    return 'Cancelado! Nada foi alterado no teu plano.\n\nSe precisares de ajuda, escreve *vivianne*.';
-  }
-
-  // ===== EMAIL FALLBACK — cliente enviou email depois do lookup falhar =====
-  if (chave === 'email_fallback') {
-    const email = dados.email;
-    const lookup = await lookupUserByEmail(email);
-
-    if (!lookup.found) {
-      if (lookup.userFound && lookup.error === 'intake_not_found') {
-        return `Encontrei a tua conta (${email}) mas ainda não preencheste o questionário VITALIS.\n\nPreenche primeiro em: app.seteecos.com/vitalis\n\nDepois podes atualizar os teus dados aqui por WhatsApp!`;
-      }
-      return `Não encontrei nenhuma conta com o email *${email}*.\n\nVerifica se é o email correcto ou escreve *vivianne* para falar comigo directamente.`;
-    }
-
-    // Guardar userId na sessão para próximas interações
-    const sessao = getSessao(telefone) || {};
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) {
-      s.lookupCache = { userId: lookup.userId, intake: lookup.intake, nome: lookup.nome, email: lookup.email };
-      s.aguardaEmail = false;
-    }
-
-    const primeiroNome = (lookup.nome || nome || '').split(' ')[0] || '';
-    return `Encontrei o teu perfil${primeiroNome ? `, ${primeiroNome}` : ''}! ✅\n\nAgora podes atualizar os teus dados. Escreve o que queres mudar:\n- *peso 72kg* — atualizar peso\n- *sem glúten* — adicionar restrição\n- *3x semana* — mudar atividade\n- *4 refeições* — mudar refeições\n- *quero emagrecer* — mudar objetivo`;
-  }
-
-  // ===== NOVAS ATUALIZAÇÕES — primeiro fazer lookup =====
-
-  // Verificar se já temos cache do lookup na sessão (via email fallback)
-  const sessaoAtual = getSessao(telefone);
-  let lookup;
-  if (sessaoAtual?.lookupCache) {
-    lookup = { found: true, ...sessaoAtual.lookupCache };
-  } else {
-    lookup = await lookupUserByPhone(telefone);
-  }
-
-  if (!lookup.found) {
-    // Marcar sessão para aceitar email como fallback
-    atualizarSessao(telefone, msgBody, 'lookup_falhou');
-    const s = getSessao(telefone);
-    if (s) s.aguardaEmail = true;
-
-    return `Não encontrei um perfil VITALIS associado a este número de WhatsApp.
-
-Diz-me o teu *email* (o que usaste para criar conta) que eu procuro!
-
-Ou escreve *vivianne* para falar comigo directamente.`;
-  }
-
-  const primeiroNome = (lookup.nome || nome || '').split(' ')[0] || '';
-
-  // ===== ATUALIZAR PESO =====
-  if (chave === 'atualizar_peso') {
-    const novoPeso = dados.peso;
-    const pesoAtual = parseFloat(lookup.intake.peso_actual) || 0;
-    const diff = Math.abs(novoPeso - pesoAtual);
-
-    // Guardar ação pendente na sessão
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'peso', userId: lookup.userId, valor: novoPeso };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    let msg = `${primeiroNome ? primeiroNome + ', ' : ''}vou atualizar o teu peso de *${pesoAtual}kg* para *${novoPeso}kg*`;
-    if (diff > 0) msg += ` (${novoPeso > pesoAtual ? '+' : ''}${(novoPeso - pesoAtual).toFixed(1)}kg)`;
-    msg += `.\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-
-    return msg;
-  }
-
-  // ===== ATUALIZAR RESTRIÇÕES =====
-  if (chave === 'atualizar_restricoes') {
-    const { restricoes, remover } = parseRestricoes(dados.textoOriginal);
-
-    if (restricoes.length === 0) {
-      return `Não percebi que restrição queres ${remover ? 'remover' : 'adicionar'}.\n\nOpções disponíveis:\n- *sem glúten*\n- *sem lactose*\n- *halal*\n- *vegetariano*\n- *vegano*\n\nExemplo: "sem glúten" ou "tirar lactose"`;
-    }
-
-    const nomes = restricoes.map(r => RESTRICOES_NOMES[r] || r).join(', ');
-    const atualStr = (lookup.intake.restricoes_alimentares || []).map(r => RESTRICOES_NOMES[r] || r).join(', ') || 'nenhuma';
-
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'restricoes', userId: lookup.userId, valor: { restricoes, remover } };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    return `${primeiroNome ? primeiroNome + ', ' : ''}vou *${remover ? 'remover' : 'adicionar'}*: ${nomes}\n\nRestrições atuais: ${atualStr}\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-  }
-
-  // ===== ATUALIZAR ATIVIDADE =====
-  if (chave === 'atualizar_actividade') {
-    const nivel = parseActividade(dados.textoOriginal);
-
-    if (!nivel) {
-      return `Não percebi o nível de atividade.\n\nOpções:\n- *sedentária* (sem exercício)\n- *leve* (1-3x/semana)\n- *moderada* (3-5x/semana)\n- *intensa* (5+x/semana)\n\nOu diz quantas vezes treinas: "3x semana"`;
-    }
-
-    const atualNivel = NIVEIS_NOMES[lookup.intake.nivel_actividade] || lookup.intake.nivel_actividade || 'não definida';
-
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'actividade', userId: lookup.userId, valor: nivel };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    return `${primeiroNome ? primeiroNome + ', ' : ''}vou mudar o teu nível de atividade de *${atualNivel}* para *${NIVEIS_NOMES[nivel]}*.\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-  }
-
-  // ===== ATUALIZAR REFEIÇÕES =====
-  if (chave === 'atualizar_refeicoes') {
-    const num = parseRefeicoes(dados.textoOriginal);
-
-    if (!num || num < 2 || num > 6) {
-      return 'Quantas refeições por dia queres? (entre 2 e 6)\n\nExemplo: "4 refeições"';
-    }
-
-    const atualRef = lookup.intake.refeicoes_dia || 3;
-
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'refeicoes', userId: lookup.userId, valor: num };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    return `${primeiroNome ? primeiroNome + ', ' : ''}vou mudar de *${atualRef} refeições* para *${num} refeições* por dia.\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-  }
-
-  // ===== ATUALIZAR OBJETIVO =====
-  if (chave === 'atualizar_objetivo') {
-    const objetivo = parseObjetivo(dados.textoOriginal);
-
-    if (!objetivo) {
-      return `Qual é o teu novo objetivo?\n\nOpções:\n- *emagrecer* (perder peso)\n- *ganhar massa* (muscular)\n- *melhorar saúde*\n- *mais energia*\n\nExemplo: "quero emagrecer"`;
-    }
-
-    const atualObj = OBJETIVOS_NOMES[lookup.intake.objectivo_principal] || lookup.intake.objectivo_principal || 'não definido';
-
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'objetivo', userId: lookup.userId, valor: objetivo };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    return `${primeiroNome ? primeiroNome + ', ' : ''}vou mudar o teu objetivo de *${atualObj}* para *${OBJETIVOS_NOMES[objetivo]}*.\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-  }
-
-  return 'Não percebi o que queres atualizar. Escreve *vivianne* para falar comigo directamente.';
 }
 
 // ===== HANDLER PRINCIPAL =====
@@ -673,125 +441,26 @@ export default async function handler(req, res) {
     // Marcar como lida (ticks azuis)
     marcarComoLida(messageId).catch(() => {});
 
-    // ===== QUEM ESCREVE: cliente da app Sete Ecos ou alguém para o atendimento de vendas =====
-    // Desde dez. 2026 o número é o WhatsApp de vendas da Vivianne. Só quem já tem conta
-    // na app Sete Ecos continua a receber o robô antigo (atualizações do plano Vitalis).
-    let clienteSeteEcos = false;
-    try { clienteSeteEcos = !!(await lookupUserByPhone(from))?.found; } catch (_) { clienteSeteEcos = false; }
-
-    if (!clienteSeteEcos) {
-      const textoIn = (message.text?.body || '').trim();
-      if (!textoIn) {
-        await enviarMensagem(from, RESPOSTA_MEDIA);
-        logMensagem({ telefone: from, nome, mensagemIn: `[${messageType}]`, mensagemOut: RESPOSTA_MEDIA,
-          chave: 'vendas_media', notificouCoach: true, canal: 'whatsapp-vendas' }).catch(() => {});
-        notificarVivianne(from, nome, `Enviou ${messageType}.`, true).catch(() => {});
-        return res.status(200).send('OK');
-      }
-      let resposta = RESPOSTA_RECURSO, passar = true, erro = null;
-      try { ({ resposta, passar } = await responderVendas({ telefone: from, nome, texto: textoIn })); }
-      catch (e) { erro = e.message; console.error('Atendimento de vendas falhou:', e.message); }
-      await enviarMensagem(from, resposta);
-      logMensagem({ telefone: from, nome, mensagemIn: textoIn, mensagemOut: resposta,
-        chave: erro ? 'vendas_erro' : (passar ? 'vendas_passar' : 'vendas'), notificouCoach: passar, canal: 'whatsapp-vendas' }).catch(() => {});
-      if (passar) {
-        notificarVivianne(from, nome, `Mensagem: "${textoIn.slice(0, 500)}"\nRespondi: "${resposta.slice(0, 300)}"${erro ? '\n(o atendimento automático falhou)' : ''}`, true).catch(() => {});
-      }
+    // ===== ATENDIMENTO DE VENDAS =====
+    // Desde dez. 2026 o número é o WhatsApp de vendas da Vivianne dos Santos e o Vitalis já não existe:
+    // toda a gente é atendida aqui. O robô antigo da Sete Ecos e as atualizações de plano saíram.
+    const textoIn = (message.text?.body || '').trim();
+    if (!textoIn) {
+      await enviarMensagem(from, RESPOSTA_MEDIA);
+      logMensagem({ telefone: from, nome, mensagemIn: `[${messageType}]`, mensagemOut: RESPOSTA_MEDIA,
+        chave: 'vendas_media', notificouCoach: true, canal: 'whatsapp-vendas' }).catch(() => {});
+      notificarVivianne(from, nome, `Enviou ${messageType}.`, true).catch(() => {});
       return res.status(200).send('OK');
     }
-
-    // ===== MEDIA (imagem/documento = comprovativo) =====
-    if (['image', 'document'].includes(messageType) && !message.text?.body) {
-      const mediaMsg = 'Recebemos a tua imagem! Se é um comprovativo de pagamento, vou verificar e activar o teu acesso em menos de 1 hora.\n\nSe precisas de mais ajuda, escreve:\n*preços* · *trial* · *pagar* · *vivianne*\nOu o número de um Eco (1-7)';
-
-      logMensagem({
-        telefone: from,
-        nome,
-        mensagemIn: `[${messageType}]`,
-        mensagemOut: mediaMsg,
-        chave: 'media',
-        notificouCoach: true,
-        canal: 'whatsapp-meta',
-      }).catch(() => {});
-
-      await enviarMensagem(from, mediaMsg);
-
-      // Notificar coach (mensagens da coach já foram filtradas acima)
-      notificarVivianne(from, nome, `Enviou ${messageType} — possivelmente comprovativo de pagamento`).catch(() => {});
-
-      return res.status(200).send('OK');
+    let resposta = RESPOSTA_RECURSO, passar = true, erro = null;
+    try { ({ resposta, passar } = await responderVendas({ telefone: from, nome, texto: textoIn })); }
+    catch (e) { erro = e.message; console.error('Atendimento de vendas falhou:', e.message); }
+    await enviarMensagem(from, resposta);
+    logMensagem({ telefone: from, nome, mensagemIn: textoIn, mensagemOut: resposta,
+      chave: erro ? 'vendas_erro' : (passar ? 'vendas_passar' : 'vendas'), notificouCoach: passar, canal: 'whatsapp-vendas' }).catch(() => {});
+    if (passar) {
+      notificarVivianne(from, nome, `Mensagem: "${textoIn.slice(0, 500)}"\nRespondi: "${resposta.slice(0, 300)}"${erro ? '\n(o atendimento automático falhou)' : ''}`, true).catch(() => {});
     }
-
-    // ===== TEXTO =====
-    const msgBody = (message.text?.body || '').trim();
-    if (!msgBody) return res.status(200).send('OK');
-
-    // Gerar resposta usando módulo partilhado (com telefone para sessões)
-    const { resposta, chave, notificarCoach, asyncHandler, dados } = gerarResposta(msgBody, nome, from);
-
-    // ===== ATUALIZAÇÃO DE PLANO VIA WHATSAPP (async) =====
-    if (asyncHandler) {
-      try {
-        const respostaAsync = await handlePlanoUpdate(from, nome, chave, dados, msgBody);
-
-        logMensagem({
-          telefone: from, nome,
-          mensagemIn: msgBody,
-          mensagemOut: respostaAsync,
-          chave,
-          notificouCoach: true,
-          canal: 'whatsapp-meta',
-        }).catch(() => {});
-
-        await enviarMensagem(from, respostaAsync);
-
-        // Notificar coach de atualizações de plano
-        const tema = NOMES_CHAVES[chave] || 'Atualização de plano';
-        notificarVivianne(from, nome, `*${tema}*\nMensagem: "${msgBody}"`).catch(() => {});
-
-        return res.status(200).send('OK');
-      } catch (err) {
-        console.error('Erro no handlePlanoUpdate:', err);
-        const errMsg = 'Desculpa, houve um erro ao processar o teu pedido. Tenta de novo ou escreve *vivianne* para falar comigo directamente.';
-        await enviarMensagem(from, errMsg);
-        return res.status(200).send('OK');
-      }
-    }
-
-    console.log('Resposta gerada para:', msgBody, '| chave:', chave, '| tamanho:', resposta.length);
-
-    // Registar no Supabase (não bloqueia)
-    logMensagem({
-      telefone: from,
-      nome,
-      mensagemIn: msgBody,
-      mensagemOut: resposta,
-      chave,
-      notificouCoach: !!notificarCoach,
-      canal: 'whatsapp-meta',
-    }).catch(err => console.error('Log erro:', err.message));
-
-    // Enviar resposta
-    const result = await enviarMensagem(from, resposta);
-
-    if (!result.ok) {
-      console.error('Falha ao enviar resposta Meta:', result.error);
-    }
-
-    // Notificar coach de TODAS as interações (mensagens da coach já filtradas acima)
-    if (notificarCoach) {
-      const tema = NOMES_CHAVES[chave] || null;
-      const contexto = chave === 'vivianne_contacto'
-        ? `Pediu para falar contigo!\nMensagem: "${msgBody}"`
-        : tema
-          ? `Perguntou sobre *${tema}*\nMensagem: "${msgBody}"`
-          : `Mensagem não reconhecida: "${msgBody}"`;
-
-      notificarVivianne(from, nome, contexto).catch(err => {
-        console.error('Erro ao notificar coach:', err);
-      });
-    }
-
     return res.status(200).send('OK');
   } catch (error) {
     console.error('Erro no webhook WhatsApp Meta:', error);
