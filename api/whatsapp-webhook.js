@@ -16,17 +16,10 @@
  * - WHATSAPP_PHONE_NUMBER_ID: ID do número no Meta Business
  */
 
-import { gerarResposta, COACH_NUMERO, NOMES_CHAVES, getSessao, atualizarSessao } from './_lib/chatbot-respostas.js';
+import crypto from 'node:crypto';
+import { gerarResposta, COACH_NUMERO } from './_lib/chatbot-respostas.js';
 import { logMensagem } from './_lib/chatbot-log.js';
-import {
-  lookupUserByPhone,
-  lookupUserByEmail,
-  atualizarPeso,
-  atualizarRestricoes, parseRestricoes,
-  atualizarActividade, parseActividade,
-  atualizarRefeicoes, parseRefeicoes,
-  atualizarObjetivo, parseObjetivo,
-} from './_lib/wa-plano-update.js';
+import { responderVendas, RESPOSTA_RECURSO, RESPOSTA_MEDIA, lerReencaminhamento } from './_lib/atendimento-vendas.js';
 
 const VERIFY_TOKEN = (process.env.WHATSAPP_VERIFY_TOKEN || 'seteecos2026').trim();
 const ACCESS_TOKEN = () => (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
@@ -202,241 +195,65 @@ async function marcarComoLida(messageId) {
 // Se VIVIANNE_PERSONAL_NUMBER estiver configurado no Vercel, envia para lá.
 // Caso contrário, registamos no log de actividade e no Supabase (que já é feito).
 
-async function notificarVivianne(clienteNumero, clienteNome, contexto) {
+async function avisarPorEmail(assunto, texto) {
+  const chave = (process.env.RESEND_API_KEY || '').trim();
+  const para = (process.env.VIVIANNE_EMAIL || 'viv.saraiva@gmail.com').trim();
+  if (!chave) return { ok: false, error: 'sem RESEND_API_KEY' };
+  try {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${chave}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: 'WhatsApp de vendas <feedback@seteecos.com>', to: para, subject: assunto, text: texto }),
+    });
+    return r.ok ? { ok: true } : { ok: false, error: `resend ${r.status}` };
+  } catch (e) { return { ok: false, error: e.message }; }
+}
+
+/**
+ * Avisa a Vivianne. Devolve { ok, via }: ok só é verdadeiro se o aviso chegou mesmo a sair.
+ * Primeiro pelo WhatsApp pessoal (só passa se ela tiver falado com o número nas últimas 24 h);
+ * se a Meta recusar, segue por email, para ela não ter de escrever ao bot todos os dias.
+ */
+async function notificarVivianne(clienteNumero, clienteNome, contexto, vendas = false) {
   const personalNumber = (process.env.VIVIANNE_PERSONAL_NUMBER || '').trim();
 
   logActivity('coach_notify', { cliente: clienteNumero, nome: clienteNome, contexto });
 
+  const msg = vendas
+    ? `*WhatsApp de vendas: precisa de ti*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nPara responderes pelo número da marca, escreve aqui:\n${clienteNumero} a tua mensagem`
+    : `*Nova mensagem Sete Ecos*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nResponde directamente à cliente no WhatsApp.`;
+
   if (personalNumber && personalNumber !== COACH_NUMERO) {
-    const msg = `*Nova mensagem Sete Ecos*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nResponde directamente à cliente no WhatsApp.`;
-    await enviarMensagem(personalNumber, msg);
-  } else {
-    // Sem número pessoal configurado — log apenas (Supabase já regista)
-    console.log('Coach notify (sem envio — mesmo número):', clienteNumero, clienteNome, contexto);
+    const r = await enviarMensagem(personalNumber, msg);
+    if (r?.ok) return { ok: true, via: 'whatsapp' };
+    console.warn('Aviso por WhatsApp recusado:', r?.error);
   }
+  const e = await avisarPorEmail(`WhatsApp de vendas: ${clienteNome || '+' + clienteNumero} precisa de ti`,
+    msg.replace(/\*/g, '') + '\n\nSe o WhatsApp não te deixar responder com o atalho, abre o WhatsApp Business do número da marca.');
+  if (e.ok) return { ok: true, via: 'email' };
+  console.error('Aviso à Vivianne falhou por todos os canais:', e.error);
+  return { ok: false, via: null };
 }
 
-// ===== ATUALIZAÇÃO DE PLANO VIA WHATSAPP =====
+// ===== CORPO EM BRUTO (para verificar a assinatura da Meta) =====
+export const config = { api: { bodyParser: false } };
 
-const NIVEIS_NOMES = {
-  'sedentaria': 'Sedentária',
-  'leve': 'Leve (1-3x/semana)',
-  'moderada': 'Moderada (3-5x/semana)',
-  'intensa': 'Intensa (5+x/semana)',
-};
+async function lerCorpoBruto(req) {
+  if (typeof req.body === 'string') return req.body;
+  if (req.body && typeof req.body === 'object') return JSON.stringify(req.body);
+  const partes = [];
+  for await (const p of req) partes.push(typeof p === 'string' ? Buffer.from(p) : p);
+  return Buffer.concat(partes).toString('utf8');
+}
 
-const RESTRICOES_NOMES = {
-  'halal': 'Halal',
-  'sem_lactose': 'Sem lactose',
-  'sem_gluten': 'Sem glúten',
-  'vegetariano': 'Vegetariano',
-  'vegano': 'Vegano',
-};
-
-const OBJETIVOS_NOMES = {
-  'emagrecer': 'Emagrecer',
-  'ganhar_massa': 'Ganhar massa muscular',
-  'melhorar_saude': 'Melhorar saúde',
-  'ganhar_energia': 'Ganhar energia',
-};
-
-async function handlePlanoUpdate(telefone, nome, chave, dados, msgBody) {
-  // Confirmação: sim
-  if (chave === 'confirmar_plano_sim') {
-    const sessao = getSessao(telefone);
-    if (!sessao?.acaoPendente) {
-      return 'Não há nenhuma atualização pendente. Escreve o que queres mudar (ex: "peso 72kg", "sem glúten", "4 refeições").';
-    }
-
-    const { tipo, userId, valor } = sessao.acaoPendente;
-
-    // Executar a atualização dos dados (sem regenerar plano — a coach decide quando)
-    let resultado;
-    let descricao = '';
-    if (tipo === 'peso') {
-      resultado = await atualizarPeso(userId, valor);
-      descricao = `Peso atualizado para *${valor}kg*`;
-    } else if (tipo === 'restricoes') {
-      resultado = await atualizarRestricoes(userId, valor.restricoes, valor.remover);
-      descricao = `Restrições ${valor.remover ? 'removidas' : 'adicionadas'}`;
-    } else if (tipo === 'actividade') {
-      resultado = await atualizarActividade(userId, valor);
-      descricao = `Atividade atualizada para *${NIVEIS_NOMES[valor] || valor}*`;
-    } else if (tipo === 'refeicoes') {
-      resultado = await atualizarRefeicoes(userId, valor);
-      descricao = `Refeições atualizadas para *${valor}x/dia*`;
-    } else if (tipo === 'objetivo') {
-      resultado = await atualizarObjetivo(userId, valor);
-      descricao = `Objetivo atualizado para *${OBJETIVOS_NOMES[valor] || valor}*`;
-    }
-
-    if (!resultado?.ok) {
-      sessao.acaoPendente = null;
-      return `Houve um erro ao atualizar: ${resultado?.error || 'erro desconhecido'}.\n\nTenta de novo ou escreve *vivianne*.`;
-    }
-
-    // Limpar ação pendente
-    sessao.acaoPendente = null;
-
-    return `${descricao} ✅\n\nOs teus dados foram guardados. A Vivianne vai rever e atualizar o teu plano em breve.\n\nSe precisares de mais alguma coisa, escreve aqui!`;
-  }
-
-  // Confirmação: não
-  if (chave === 'confirmar_plano_nao') {
-    const sessao = getSessao(telefone);
-    if (sessao) sessao.acaoPendente = null;
-    return 'Cancelado! Nada foi alterado no teu plano.\n\nSe precisares de ajuda, escreve *vivianne*.';
-  }
-
-  // ===== EMAIL FALLBACK — cliente enviou email depois do lookup falhar =====
-  if (chave === 'email_fallback') {
-    const email = dados.email;
-    const lookup = await lookupUserByEmail(email);
-
-    if (!lookup.found) {
-      if (lookup.userFound && lookup.error === 'intake_not_found') {
-        return `Encontrei a tua conta (${email}) mas ainda não preencheste o questionário VITALIS.\n\nPreenche primeiro em: app.seteecos.com/vitalis\n\nDepois podes atualizar os teus dados aqui por WhatsApp!`;
-      }
-      return `Não encontrei nenhuma conta com o email *${email}*.\n\nVerifica se é o email correcto ou escreve *vivianne* para falar comigo directamente.`;
-    }
-
-    // Guardar userId na sessão para próximas interações
-    const sessao = getSessao(telefone) || {};
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) {
-      s.lookupCache = { userId: lookup.userId, intake: lookup.intake, nome: lookup.nome, email: lookup.email };
-      s.aguardaEmail = false;
-    }
-
-    const primeiroNome = (lookup.nome || nome || '').split(' ')[0] || '';
-    return `Encontrei o teu perfil${primeiroNome ? `, ${primeiroNome}` : ''}! ✅\n\nAgora podes atualizar os teus dados. Escreve o que queres mudar:\n- *peso 72kg* — atualizar peso\n- *sem glúten* — adicionar restrição\n- *3x semana* — mudar atividade\n- *4 refeições* — mudar refeições\n- *quero emagrecer* — mudar objetivo`;
-  }
-
-  // ===== NOVAS ATUALIZAÇÕES — primeiro fazer lookup =====
-
-  // Verificar se já temos cache do lookup na sessão (via email fallback)
-  const sessaoAtual = getSessao(telefone);
-  let lookup;
-  if (sessaoAtual?.lookupCache) {
-    lookup = { found: true, ...sessaoAtual.lookupCache };
-  } else {
-    lookup = await lookupUserByPhone(telefone);
-  }
-
-  if (!lookup.found) {
-    // Marcar sessão para aceitar email como fallback
-    atualizarSessao(telefone, msgBody, 'lookup_falhou');
-    const s = getSessao(telefone);
-    if (s) s.aguardaEmail = true;
-
-    return `Não encontrei um perfil VITALIS associado a este número de WhatsApp.
-
-Diz-me o teu *email* (o que usaste para criar conta) que eu procuro!
-
-Ou escreve *vivianne* para falar comigo directamente.`;
-  }
-
-  const primeiroNome = (lookup.nome || nome || '').split(' ')[0] || '';
-
-  // ===== ATUALIZAR PESO =====
-  if (chave === 'atualizar_peso') {
-    const novoPeso = dados.peso;
-    const pesoAtual = parseFloat(lookup.intake.peso_actual) || 0;
-    const diff = Math.abs(novoPeso - pesoAtual);
-
-    // Guardar ação pendente na sessão
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'peso', userId: lookup.userId, valor: novoPeso };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    let msg = `${primeiroNome ? primeiroNome + ', ' : ''}vou atualizar o teu peso de *${pesoAtual}kg* para *${novoPeso}kg*`;
-    if (diff > 0) msg += ` (${novoPeso > pesoAtual ? '+' : ''}${(novoPeso - pesoAtual).toFixed(1)}kg)`;
-    msg += `.\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-
-    return msg;
-  }
-
-  // ===== ATUALIZAR RESTRIÇÕES =====
-  if (chave === 'atualizar_restricoes') {
-    const { restricoes, remover } = parseRestricoes(dados.textoOriginal);
-
-    if (restricoes.length === 0) {
-      return `Não percebi que restrição queres ${remover ? 'remover' : 'adicionar'}.\n\nOpções disponíveis:\n- *sem glúten*\n- *sem lactose*\n- *halal*\n- *vegetariano*\n- *vegano*\n\nExemplo: "sem glúten" ou "tirar lactose"`;
-    }
-
-    const nomes = restricoes.map(r => RESTRICOES_NOMES[r] || r).join(', ');
-    const atualStr = (lookup.intake.restricoes_alimentares || []).map(r => RESTRICOES_NOMES[r] || r).join(', ') || 'nenhuma';
-
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'restricoes', userId: lookup.userId, valor: { restricoes, remover } };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    return `${primeiroNome ? primeiroNome + ', ' : ''}vou *${remover ? 'remover' : 'adicionar'}*: ${nomes}\n\nRestrições atuais: ${atualStr}\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-  }
-
-  // ===== ATUALIZAR ATIVIDADE =====
-  if (chave === 'atualizar_actividade') {
-    const nivel = parseActividade(dados.textoOriginal);
-
-    if (!nivel) {
-      return `Não percebi o nível de atividade.\n\nOpções:\n- *sedentária* (sem exercício)\n- *leve* (1-3x/semana)\n- *moderada* (3-5x/semana)\n- *intensa* (5+x/semana)\n\nOu diz quantas vezes treinas: "3x semana"`;
-    }
-
-    const atualNivel = NIVEIS_NOMES[lookup.intake.nivel_actividade] || lookup.intake.nivel_actividade || 'não definida';
-
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'actividade', userId: lookup.userId, valor: nivel };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    return `${primeiroNome ? primeiroNome + ', ' : ''}vou mudar o teu nível de atividade de *${atualNivel}* para *${NIVEIS_NOMES[nivel]}*.\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-  }
-
-  // ===== ATUALIZAR REFEIÇÕES =====
-  if (chave === 'atualizar_refeicoes') {
-    const num = parseRefeicoes(dados.textoOriginal);
-
-    if (!num || num < 2 || num > 6) {
-      return 'Quantas refeições por dia queres? (entre 2 e 6)\n\nExemplo: "4 refeições"';
-    }
-
-    const atualRef = lookup.intake.refeicoes_dia || 3;
-
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'refeicoes', userId: lookup.userId, valor: num };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    return `${primeiroNome ? primeiroNome + ', ' : ''}vou mudar de *${atualRef} refeições* para *${num} refeições* por dia.\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-  }
-
-  // ===== ATUALIZAR OBJETIVO =====
-  if (chave === 'atualizar_objetivo') {
-    const objetivo = parseObjetivo(dados.textoOriginal);
-
-    if (!objetivo) {
-      return `Qual é o teu novo objetivo?\n\nOpções:\n- *emagrecer* (perder peso)\n- *ganhar massa* (muscular)\n- *melhorar saúde*\n- *mais energia*\n\nExemplo: "quero emagrecer"`;
-    }
-
-    const atualObj = OBJETIVOS_NOMES[lookup.intake.objectivo_principal] || lookup.intake.objectivo_principal || 'não definido';
-
-    const sessao = getSessao(telefone) || {};
-    sessao.acaoPendente = { tipo: 'objetivo', userId: lookup.userId, valor: objetivo };
-    atualizarSessao(telefone, msgBody, chave);
-    const s = getSessao(telefone);
-    if (s) s.acaoPendente = sessao.acaoPendente;
-
-    return `${primeiroNome ? primeiroNome + ', ' : ''}vou mudar o teu objetivo de *${atualObj}* para *${OBJETIVOS_NOMES[objetivo]}*.\n\nA Vivianne vai usar estes dados quando atualizar o teu plano.\n\n*Confirmas?* (sim/não)`;
-  }
-
-  return 'Não percebi o que queres atualizar. Escreve *vivianne* para falar comigo directamente.';
+// Só a Meta conhece o App Secret: sem assinatura válida, o pedido não pode usar o reencaminhamento.
+function assinaturaMetaValida(req, bruto) {
+  const segredo = (process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET || '').trim();
+  const recebida = String(req.headers?.['x-hub-signature-256'] || '');
+  if (!segredo || !recebida.startsWith('sha256=')) return false;
+  const esperada = 'sha256=' + crypto.createHmac('sha256', segredo).update(bruto, 'utf8').digest('hex');
+  const a = Buffer.from(recebida), b = Buffer.from(esperada);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 // ===== HANDLER PRINCIPAL =====
@@ -514,6 +331,21 @@ export default async function handler(req, res) {
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Método não permitido' });
+  }
+
+  const corpoBruto = await lerCorpoBruto(req).catch(() => '');
+  if (typeof req.body !== 'object' || req.body === null) {
+    try { req.body = corpoBruto ? JSON.parse(corpoBruto) : {}; } catch (_) { req.body = {}; }
+  }
+  const assinado = assinaturaMetaValida(req, corpoBruto);
+
+  // Com o App Secret configurado, só a Meta entra: um POST sem assinatura válida
+  // nunca chega ao atendimento (evita gastar a API com pedidos forjados).
+  const temSegredo = Boolean((process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET || '').trim());
+  const modoTeste = req.query?.mode === 'test' || req.body?.mode === 'test';
+  if (temSegredo && !assinado && !modoTeste) {
+    console.warn('Webhook: assinatura inválida, pedido ignorado');
+    return res.status(401).send('assinatura inválida');
   }
 
   // ===== MODO TESTE (simulador sem Meta API) =====
@@ -643,6 +475,25 @@ export default async function handler(req, res) {
       return res.status(200).send('OK');
     }
 
+    // ===== A VIVIANNE A RESPONDER PELO NÚMERO DA MARCA =====
+    // Do número pessoal dela: "258841234567 texto" segue para essa pessoa.
+    const pessoal = (process.env.VIVIANNE_PERSONAL_NUMBER || '').replace(/[^0-9]/g, '');
+    if (pessoal && from === pessoal && assinado) {
+      marcarComoLida(messageId).catch(() => {});
+      const reenc = lerReencaminhamento(message.text?.body || '');
+      if (reenc) {
+        const r = await enviarMensagem(reenc.para, reenc.texto);
+        // só fica como enviada se a Meta aceitou; recusada fica registada como tal
+        logMensagem({ telefone: reenc.para, nome: '', mensagemIn: '[resposta da Vivianne]',
+          mensagemOut: r.ok ? reenc.texto : `[NÃO ENVIADA: ${r.error || 'erro'}] ${reenc.texto}`,
+          chave: r.ok ? 'vivianne_manual' : 'vivianne_manual_falhou', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
+        await enviarMensagem(pessoal, r.ok ? `Enviado para +${reenc.para}.` : `Não consegui enviar para +${reenc.para} (${r.error || 'erro'}). Se a pessoa não escreveu nas últimas 24 horas, o WhatsApp só deixa responder com um modelo aprovado.`);
+      } else {
+        await enviarMensagem(pessoal, 'Para responderes a alguém pelo número da marca, começa pelo número dessa pessoa, tudo junto e sem espaços, e depois a mensagem. Exemplo:\n258841234567 Olá, já vi o teu pedido.');
+      }
+      return res.status(200).send('OK');
+    }
+
     // ANTI-LOOP 3: Rate limiting — máx 5 respostas por minuto por número
     if (!verificarRateLimit(from)) {
       console.log('ANTI-LOOP: Rate limit atingido para', from);
@@ -653,98 +504,30 @@ export default async function handler(req, res) {
     // Marcar como lida (ticks azuis)
     marcarComoLida(messageId).catch(() => {});
 
-    // ===== MEDIA (imagem/documento = comprovativo) =====
-    if (['image', 'document'].includes(messageType) && !message.text?.body) {
-      const mediaMsg = 'Recebemos a tua imagem! Se é um comprovativo de pagamento, vou verificar e activar o teu acesso em menos de 1 hora.\n\nSe precisas de mais ajuda, escreve:\n*preços* · *trial* · *pagar* · *vivianne*\nOu o número de um Eco (1-7)';
-
-      logMensagem({
-        telefone: from,
-        nome,
-        mensagemIn: `[${messageType}]`,
-        mensagemOut: mediaMsg,
-        chave: 'media',
-        notificouCoach: true,
-        canal: 'whatsapp-meta',
-      }).catch(() => {});
-
-      await enviarMensagem(from, mediaMsg);
-
-      // Notificar coach (mensagens da coach já foram filtradas acima)
-      notificarVivianne(from, nome, `Enviou ${messageType} — possivelmente comprovativo de pagamento`).catch(() => {});
-
+    // ===== ATENDIMENTO DE VENDAS =====
+    // Desde dez. 2026 o número é o WhatsApp de vendas da Vivianne dos Santos e o Vitalis já não existe:
+    // toda a gente é atendida aqui. O robô antigo da Sete Ecos e as atualizações de plano saíram.
+    const textoIn = (message.text?.body || '').trim();
+    if (!textoIn) {
+      const env = await enviarMensagem(from, RESPOSTA_MEDIA);
+      const av = await notificarVivianne(from, nome, `Enviou ${messageType}.`, true).catch(() => ({ ok: false }));
+      await logMensagem({ telefone: from, nome, mensagemIn: `[${messageType}]`,
+        mensagemOut: env.ok ? RESPOSTA_MEDIA : `[NÃO ENVIADA: ${env.error || 'erro'}] ${RESPOSTA_MEDIA}`,
+        chave: 'vendas_media', notificouCoach: Boolean(av.ok), canal: 'whatsapp-vendas' }).catch(() => {});
       return res.status(200).send('OK');
     }
-
-    // ===== TEXTO =====
-    const msgBody = (message.text?.body || '').trim();
-    if (!msgBody) return res.status(200).send('OK');
-
-    // Gerar resposta usando módulo partilhado (com telefone para sessões)
-    const { resposta, chave, notificarCoach, asyncHandler, dados } = gerarResposta(msgBody, nome, from);
-
-    // ===== ATUALIZAÇÃO DE PLANO VIA WHATSAPP (async) =====
-    if (asyncHandler) {
-      try {
-        const respostaAsync = await handlePlanoUpdate(from, nome, chave, dados, msgBody);
-
-        logMensagem({
-          telefone: from, nome,
-          mensagemIn: msgBody,
-          mensagemOut: respostaAsync,
-          chave,
-          notificouCoach: true,
-          canal: 'whatsapp-meta',
-        }).catch(() => {});
-
-        await enviarMensagem(from, respostaAsync);
-
-        // Notificar coach de atualizações de plano
-        const tema = NOMES_CHAVES[chave] || 'Atualização de plano';
-        notificarVivianne(from, nome, `*${tema}*\nMensagem: "${msgBody}"`).catch(() => {});
-
-        return res.status(200).send('OK');
-      } catch (err) {
-        console.error('Erro no handlePlanoUpdate:', err);
-        const errMsg = 'Desculpa, houve um erro ao processar o teu pedido. Tenta de novo ou escreve *vivianne* para falar comigo directamente.';
-        await enviarMensagem(from, errMsg);
-        return res.status(200).send('OK');
-      }
+    let resposta = RESPOSTA_RECURSO, passar = true, erro = null;
+    try { ({ resposta, passar } = await responderVendas({ telefone: from, nome, texto: textoIn })); }
+    catch (e) { erro = e.message; console.error('Atendimento de vendas falhou:', e.message); }
+    const env = await enviarMensagem(from, resposta);
+    // notificouCoach = o aviso SAIU mesmo; um pedido passado com aviso falhado fica visível no painel
+    let av = { ok: false };
+    if (passar) {
+      av = await notificarVivianne(from, nome, `Mensagem: "${textoIn.slice(0, 500)}"\nRespondi: "${resposta.slice(0, 300)}"${erro ? '\n(o atendimento automático falhou)' : ''}`, true).catch(() => ({ ok: false }));
     }
-
-    console.log('Resposta gerada para:', msgBody, '| chave:', chave, '| tamanho:', resposta.length);
-
-    // Registar no Supabase (não bloqueia)
-    logMensagem({
-      telefone: from,
-      nome,
-      mensagemIn: msgBody,
-      mensagemOut: resposta,
-      chave,
-      notificouCoach: !!notificarCoach,
-      canal: 'whatsapp-meta',
-    }).catch(err => console.error('Log erro:', err.message));
-
-    // Enviar resposta
-    const result = await enviarMensagem(from, resposta);
-
-    if (!result.ok) {
-      console.error('Falha ao enviar resposta Meta:', result.error);
-    }
-
-    // Notificar coach de TODAS as interações (mensagens da coach já filtradas acima)
-    if (notificarCoach) {
-      const tema = NOMES_CHAVES[chave] || null;
-      const contexto = chave === 'vivianne_contacto'
-        ? `Pediu para falar contigo!\nMensagem: "${msgBody}"`
-        : tema
-          ? `Perguntou sobre *${tema}*\nMensagem: "${msgBody}"`
-          : `Mensagem não reconhecida: "${msgBody}"`;
-
-      notificarVivianne(from, nome, contexto).catch(err => {
-        console.error('Erro ao notificar coach:', err);
-      });
-    }
-
+    await logMensagem({ telefone: from, nome, mensagemIn: textoIn,
+      mensagemOut: env.ok ? resposta : `[NÃO ENVIADA: ${env.error || 'erro'}] ${resposta}`,
+      chave: erro ? 'vendas_erro' : (passar ? 'vendas_passar' : 'vendas'), notificouCoach: Boolean(av.ok), canal: 'whatsapp-vendas' }).catch(() => {});
     return res.status(200).send('OK');
   } catch (error) {
     console.error('Erro no webhook WhatsApp Meta:', error);
