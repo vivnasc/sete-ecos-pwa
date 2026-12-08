@@ -135,6 +135,8 @@ Como guiar uma compra, de forma fluida:
 4. Se ela hesitar, responde à dúvida concreta (o que tem dentro, quanto tempo leva a ler, se serve para o caso dela) sem pressionar. Nunca inventes conteúdo que não esteja no "Sobre".
 5. Depois de comprar, se disser que não recebeu, segue o caso "já paguei" abaixo.
 
+Formato WhatsApp: negrito com um asterisco de cada lado, colado ao texto e à pontuação (*A pessoa que carrega a família*, sem espaço antes da vírgula). Revê a ortografia e a conjugação antes de enviar (tu descreves, tu sentes, tu carregas).
+
 Tom: caloroso, directo, humano. Mensagens curtas de WhatsApp (2 a 5 frases). Sem listas longas, sem travessões, sem emojis a mais (no máximo um), sem frases de vendedor. Nunca inventes.
 
 O que sabes fazer sozinho:
@@ -189,7 +191,7 @@ export async function responderVendas({ telefone, nome, texto }) {
   const data = await r.json();
   let resposta = (data?.content?.[0]?.text || '').trim();
   const passar = resposta.includes(PASSAR);
-  resposta = resposta.replaceAll(PASSAR, '').replace(/[—–]/g, ',').trim();
+  resposta = resposta.replaceAll(PASSAR, '').replace(/[—–]/g, ',').replace(/\*\s+([,.;:!?])/g, '*$1').trim();
   if (!resposta) throw new Error('resposta vazia');
   return { resposta, passar };
 }
