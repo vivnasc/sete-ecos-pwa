@@ -16,6 +16,7 @@
  * - WHATSAPP_PHONE_NUMBER_ID: ID do número no Meta Business
  */
 
+import crypto from 'node:crypto';
 import { gerarResposta, COACH_NUMERO } from './_lib/chatbot-respostas.js';
 import { logMensagem } from './_lib/chatbot-log.js';
 import { responderVendas, RESPOSTA_RECURSO, RESPOSTA_MEDIA, lerReencaminhamento } from './_lib/atendimento-vendas.js';
@@ -210,6 +211,27 @@ async function notificarVivianne(clienteNumero, clienteNome, contexto, vendas = 
   }
 }
 
+// ===== CORPO EM BRUTO (para verificar a assinatura da Meta) =====
+export const config = { api: { bodyParser: false } };
+
+async function lerCorpoBruto(req) {
+  if (typeof req.body === 'string') return req.body;
+  if (req.body && typeof req.body === 'object') return JSON.stringify(req.body);
+  const partes = [];
+  for await (const p of req) partes.push(typeof p === 'string' ? Buffer.from(p) : p);
+  return Buffer.concat(partes).toString('utf8');
+}
+
+// Só a Meta conhece o App Secret: sem assinatura válida, o pedido não pode usar o reencaminhamento.
+function assinaturaMetaValida(req, bruto) {
+  const segredo = (process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET || '').trim();
+  const recebida = String(req.headers?.['x-hub-signature-256'] || '');
+  if (!segredo || !recebida.startsWith('sha256=')) return false;
+  const esperada = 'sha256=' + crypto.createHmac('sha256', segredo).update(bruto, 'utf8').digest('hex');
+  const a = Buffer.from(recebida), b = Buffer.from(esperada);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 // ===== HANDLER PRINCIPAL =====
 
 export default async function handler(req, res) {
@@ -286,6 +308,12 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Método não permitido' });
   }
+
+  const corpoBruto = await lerCorpoBruto(req).catch(() => '');
+  if (typeof req.body !== 'object' || req.body === null) {
+    try { req.body = corpoBruto ? JSON.parse(corpoBruto) : {}; } catch (_) { req.body = {}; }
+  }
+  const assinado = assinaturaMetaValida(req, corpoBruto);
 
   // ===== MODO TESTE (simulador sem Meta API) =====
   const isTest = req.query?.mode === 'test' || req.body?.mode === 'test';
@@ -417,7 +445,7 @@ export default async function handler(req, res) {
     // ===== A VIVIANNE A RESPONDER PELO NÚMERO DA MARCA =====
     // Do número pessoal dela: "258841234567 texto" segue para essa pessoa.
     const pessoal = (process.env.VIVIANNE_PERSONAL_NUMBER || '').replace(/[^0-9]/g, '');
-    if (pessoal && from === pessoal) {
+    if (pessoal && from === pessoal && assinado) {
       marcarComoLida(messageId).catch(() => {});
       const reenc = lerReencaminhamento(message.text?.body || '');
       if (reenc) {
@@ -426,7 +454,7 @@ export default async function handler(req, res) {
           chave: 'vivianne_manual', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
         await enviarMensagem(pessoal, r.ok ? `Enviado para +${reenc.para}.` : `Não consegui enviar para +${reenc.para} (${r.error || 'erro'}). Se a pessoa não escreveu nas últimas 24 horas, o WhatsApp só deixa responder com um modelo aprovado.`);
       } else {
-        await enviarMensagem(pessoal, 'Para responderes a alguém pelo número da marca, começa pelo número dessa pessoa e depois a mensagem. Exemplo:\n258841234567 Olá, já vi o teu pedido.');
+        await enviarMensagem(pessoal, 'Para responderes a alguém pelo número da marca, começa pelo número dessa pessoa, tudo junto e sem espaços, e depois a mensagem. Exemplo:\n258841234567 Olá, já vi o teu pedido.');
       }
       return res.status(200).send('OK');
     }

@@ -148,13 +148,14 @@ export const RESPOSTA_MEDIA =
 
 /**
  * Atalho para a Vivianne responder a partir do número pessoal:
- * escreve "258841234567 a mensagem" e segue para essa pessoa, pelo número da marca.
+ * escreve "258841234567 a mensagem" (número colado, sem espaços) e segue para essa pessoa, pelo número da marca.
  * Devolve { para, texto } ou null.
  */
 export function lerReencaminhamento(texto) {
-  const m = String(texto || '').trim().match(/^\+?(\d[\d ]{7,16}\d)\s*[:\-,]?\s+([\s\S]+)$/);
+  // o número vai colado, sem espaços: o primeiro espaço separa-o da mensagem (que pode começar por números)
+  const m = String(texto || '').trim().match(/^\+?(\d{9,15})[:,]?\s+([\s\S]+)$/);
   if (!m) return null;
-  const para = m[1].replace(/\s/g, '');
+  const para = m[1];
   if (para.length < 9 || para.length > 15) return null;
   return { para, texto: m[2].trim() };
 }
