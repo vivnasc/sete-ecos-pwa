@@ -239,11 +239,19 @@ async function notificarVivianne(clienteNumero, clienteNome, contexto, vendas = 
 export const config = { api: { bodyParser: false } };
 
 async function lerCorpoBruto(req) {
-  if (typeof req.body === 'string') return req.body;
-  if (req.body && typeof req.body === 'object') return JSON.stringify(req.body);
+  // Ler os bytes ANTES de tocar em req.body: no Vercel, req.body é um getter que consome o stream
+  // e devolve o JSON já parseado; re-serializá-lo muda os bytes (\u escapes, \/) e a assinatura falha.
   const partes = [];
-  for await (const p of req) partes.push(typeof p === 'string' ? Buffer.from(p) : p);
-  return Buffer.concat(partes).toString('utf8');
+  try {
+    if (req.readable !== false) {
+      for await (const p of req) partes.push(typeof p === 'string' ? Buffer.from(p) : p);
+    }
+  } catch (_) { /* stream já consumido */ }
+  if (partes.length) return Buffer.concat(partes).toString('utf8');
+  if (typeof req.body === 'string') return req.body;
+  if (Buffer.isBuffer(req.body)) return req.body.toString('utf8');
+  if (req.body && typeof req.body === 'object') return JSON.stringify(req.body);
+  return '';
 }
 
 // Só a Meta conhece o App Secret: sem assinatura válida, o pedido não pode usar o reencaminhamento.
@@ -334,9 +342,10 @@ export default async function handler(req, res) {
   }
 
   const corpoBruto = await lerCorpoBruto(req).catch(() => '');
-  if (typeof req.body !== 'object' || req.body === null) {
-    try { req.body = corpoBruto ? JSON.parse(corpoBruto) : {}; } catch (_) { req.body = {}; }
-  }
+  let corpo = {};
+  try { corpo = corpoBruto ? JSON.parse(corpoBruto) : {}; } catch (_) { corpo = {}; }
+  // substitui o getter do Vercel pelo corpo já lido (o stream já foi consumido acima)
+  Object.defineProperty(req, 'body', { value: corpo, writable: true, configurable: true });
   const assinado = assinaturaMetaValida(req, corpoBruto);
 
   // Com o App Secret configurado, só a Meta entra: um POST sem assinatura válida
