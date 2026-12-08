@@ -56,6 +56,17 @@ export function ehMensagemDeSistema(texto) {
   return /\b\d{4,8}\b|\b\d{3}[- ]\d{3}\b/.test(t) && /(c[oó]digo|code|c[oó]d\.)/i.test(t) && /(n[aã]o (o )?partilhes|n[aã]o compartilhe|don.t share|do not share|verifica|confirma)/i.test(t);
 }
 
+export const MENU_BOAS_VINDAS =
+  'Olá! Sou o atendimento automático da Vivianne dos Santos. Diz-me o que procuras:\n\n1. Ajuda a escolher um livro\n2. Um problema com uma compra\n3. Falar com a Vivianne\n\nPodes responder com o número ou escrever à vontade.';
+
+// só cumprimentos e pedidos vagos, sem conteúdo nenhum
+function ehSaudacao(texto) {
+  const t = String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return true;
+  return /^(ola|oi|oii+|ola ola|bom dia|boa tarde|boa noite|hello|hi|hey|alo|info|informacao|informacoes|mais informacoes|quero saber mais|quero informacoes|tudo bem|ola tudo bem|oi tudo bem|ola boa tarde|ola bom dia|ola boa noite|oi boa tarde|oi bom dia|oi boa noite)( vivianne)?( tudo bem)?$/.test(t);
+}
+
 let _catalogo = { em: 0, texto: '' };
 async function catalogo() {
   if (_catalogo.texto && Date.now() - _catalogo.em < 10 * 60 * 1000) return _catalogo.texto;
@@ -115,6 +126,8 @@ Livros com página própria no site (além do catálogo):
 - O Sagrado É Simples: oferta, gratuito. ${SITE}/o-sagrado-e-simples
 Destes, só dás preço se estiver no catálogo; senão, o preço está na página.
 
+Se a conversa começou com o menu (1 escolher um livro, 2 problema com uma compra, 3 falar com a Vivianne) e a pessoa responde só com um número: 1, pergunta o que ela está a viver; 2, pergunta o que aconteceu com a compra; 3, diz que a Vivianne vai ler e responder aqui e passa.
+
 Como guiar uma compra, de forma fluida:
 1. Se a pessoa não sabe o que quer, faz UMA pergunta sobre o que está a viver (não um questionário).
 2. Recomenda UM produto, usando o "Sobre" do catálogo para explicar numa ou duas frases porque é para ela, com as palavras da situação dela. Se houver um segundo muito próximo, podes nomeá-lo numa linha.
@@ -156,6 +169,9 @@ export async function responderVendas({ telefone, nome, texto }) {
   const chave = (process.env.ANTHROPIC_API_KEY || '').trim();
   if (!chave) throw new Error('sem ANTHROPIC_API_KEY');
   const [cat, desist, hist] = await Promise.all([catalogo(), desistencia(telefone), historico(telefone)]);
+
+  // primeira mensagem vaga ("olá", "boa tarde", "info"): menu curto, sem gastar o modelo
+  if (!hist.length && ehSaudacao(texto)) return { resposta: MENU_BOAS_VINDAS, passar: false };
 
   const mensagens = [];
   for (const h of hist) {
