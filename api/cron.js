@@ -16,6 +16,13 @@
 const TASKS = ['tarefas', 'trial-emails', 'email-sequencia', 'instagram', 'broadcast', 'wa-leads', 'wa-sequencia', 'push-lembretes', 'sync-expired'];
 
 export default async function handler(req, res) {
+  // Dez. 2026: a app Sete Ecos e o Vitalis foram descontinuados e o número de WhatsApp passou a ser
+  // só de vendas. As tarefas automáticas antigas (lembretes, sequências, campanhas) ficam desligadas.
+  // Para voltar a ligar: CRON_LEGADO_LIGADO=1 no Vercel e repor os crons no vercel.json.
+  if (process.env.CRON_LEGADO_LIGADO !== '1') {
+    return res.status(200).json({ ok: true, desligado: true });
+  }
+
   // Verificar autorização (cron jobs do Vercel)
   const authHeader = req.headers.authorization;
   const cronSecret = process.env.CRON_SECRET;
