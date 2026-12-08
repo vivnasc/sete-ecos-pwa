@@ -27,6 +27,7 @@ import {
   atualizarRefeicoes, parseRefeicoes,
   atualizarObjetivo, parseObjetivo,
 } from './_lib/wa-plano-update.js';
+import { responderVendas, RESPOSTA_RECURSO, RESPOSTA_MEDIA, lerReencaminhamento } from './_lib/atendimento-vendas.js';
 
 const VERIFY_TOKEN = (process.env.WHATSAPP_VERIFY_TOKEN || 'seteecos2026').trim();
 const ACCESS_TOKEN = () => (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
@@ -202,13 +203,15 @@ async function marcarComoLida(messageId) {
 // Se VIVIANNE_PERSONAL_NUMBER estiver configurado no Vercel, envia para lá.
 // Caso contrário, registamos no log de actividade e no Supabase (que já é feito).
 
-async function notificarVivianne(clienteNumero, clienteNome, contexto) {
+async function notificarVivianne(clienteNumero, clienteNome, contexto, vendas = false) {
   const personalNumber = (process.env.VIVIANNE_PERSONAL_NUMBER || '').trim();
 
   logActivity('coach_notify', { cliente: clienteNumero, nome: clienteNome, contexto });
 
   if (personalNumber && personalNumber !== COACH_NUMERO) {
-    const msg = `*Nova mensagem Sete Ecos*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nResponde directamente à cliente no WhatsApp.`;
+    const msg = vendas
+      ? `*WhatsApp de vendas: precisa de ti*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nPara responderes pelo número da marca, escreve aqui:\n${clienteNumero} a tua mensagem`
+      : `*Nova mensagem Sete Ecos*\n\n${clienteNome || 'Contacto novo'}\n+${clienteNumero}\n${contexto}\n\nResponde directamente à cliente no WhatsApp.`;
     await enviarMensagem(personalNumber, msg);
   } else {
     // Sem número pessoal configurado — log apenas (Supabase já regista)
@@ -643,6 +646,23 @@ export default async function handler(req, res) {
       return res.status(200).send('OK');
     }
 
+    // ===== A VIVIANNE A RESPONDER PELO NÚMERO DA MARCA =====
+    // Do número pessoal dela: "258841234567 texto" segue para essa pessoa.
+    const pessoal = (process.env.VIVIANNE_PERSONAL_NUMBER || '').replace(/[^0-9]/g, '');
+    if (pessoal && from === pessoal) {
+      marcarComoLida(messageId).catch(() => {});
+      const reenc = lerReencaminhamento(message.text?.body || '');
+      if (reenc) {
+        const r = await enviarMensagem(reenc.para, reenc.texto);
+        logMensagem({ telefone: reenc.para, nome: '', mensagemIn: '[resposta da Vivianne]', mensagemOut: reenc.texto,
+          chave: 'vivianne_manual', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
+        await enviarMensagem(pessoal, r.ok ? `Enviado para +${reenc.para}.` : `Não consegui enviar para +${reenc.para} (${r.error || 'erro'}). Se a pessoa não escreveu nas últimas 24 horas, o WhatsApp só deixa responder com um modelo aprovado.`);
+      } else {
+        await enviarMensagem(pessoal, 'Para responderes a alguém pelo número da marca, começa pelo número dessa pessoa e depois a mensagem. Exemplo:\n258841234567 Olá, já vi o teu pedido.');
+      }
+      return res.status(200).send('OK');
+    }
+
     // ANTI-LOOP 3: Rate limiting — máx 5 respostas por minuto por número
     if (!verificarRateLimit(from)) {
       console.log('ANTI-LOOP: Rate limit atingido para', from);
@@ -652,6 +672,33 @@ export default async function handler(req, res) {
 
     // Marcar como lida (ticks azuis)
     marcarComoLida(messageId).catch(() => {});
+
+    // ===== QUEM ESCREVE: cliente da app Sete Ecos ou alguém para o atendimento de vendas =====
+    // Desde dez. 2026 o número é o WhatsApp de vendas da Vivianne. Só quem já tem conta
+    // na app Sete Ecos continua a receber o robô antigo (atualizações do plano Vitalis).
+    let clienteSeteEcos = false;
+    try { clienteSeteEcos = !!(await lookupUserByPhone(from))?.found; } catch (_) { clienteSeteEcos = false; }
+
+    if (!clienteSeteEcos) {
+      const textoIn = (message.text?.body || '').trim();
+      if (!textoIn) {
+        await enviarMensagem(from, RESPOSTA_MEDIA);
+        logMensagem({ telefone: from, nome, mensagemIn: `[${messageType}]`, mensagemOut: RESPOSTA_MEDIA,
+          chave: 'vendas_media', notificouCoach: true, canal: 'whatsapp-vendas' }).catch(() => {});
+        notificarVivianne(from, nome, `Enviou ${messageType}.`, true).catch(() => {});
+        return res.status(200).send('OK');
+      }
+      let resposta = RESPOSTA_RECURSO, passar = true, erro = null;
+      try { ({ resposta, passar } = await responderVendas({ telefone: from, nome, texto: textoIn })); }
+      catch (e) { erro = e.message; console.error('Atendimento de vendas falhou:', e.message); }
+      await enviarMensagem(from, resposta);
+      logMensagem({ telefone: from, nome, mensagemIn: textoIn, mensagemOut: resposta,
+        chave: erro ? 'vendas_erro' : (passar ? 'vendas_passar' : 'vendas'), notificouCoach: passar, canal: 'whatsapp-vendas' }).catch(() => {});
+      if (passar) {
+        notificarVivianne(from, nome, `Mensagem: "${textoIn.slice(0, 500)}"\nRespondi: "${resposta.slice(0, 300)}"${erro ? '\n(o atendimento automático falhou)' : ''}`, true).catch(() => {});
+      }
+      return res.status(200).send('OK');
+    }
 
     // ===== MEDIA (imagem/documento = comprovativo) =====
     if (['image', 'document'].includes(messageType) && !message.text?.body) {

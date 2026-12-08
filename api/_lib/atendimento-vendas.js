@@ -1,0 +1,160 @@
+/**
+ * Atendimento de vendas da marca Vivianne dos Santos no WhatsApp (+258 85 100 6473).
+ *
+ * Desde dez. 2026 este número é o WhatsApp de vendas da Vivianne (livros, ebooks, cursos, Baralho).
+ * Quem escreve e não é cliente da app Sete Ecos recebe resposta daqui, na voz dela:
+ * preços, link de compra, acesso aos ebooks, que livro escolher.
+ * O que não sabe resolver (reembolso, pagamento cobrado sem acesso, reclamação, pedido pessoal)
+ * passa para a Vivianne, que responde pelo número pessoal com o atalho de reencaminhamento.
+ *
+ * Fontes, todas na base de dados (nada de preços escritos aqui):
+ *  - public.produtos (publicado) → catálogo, preço e página no site
+ *  - public.desistencias → se a pessoa desistiu a meio de uma compra, qual foi
+ *  - public.chatbot_mensagens → as últimas mensagens da conversa
+ */
+import { createClient } from '@supabase/supabase-js';
+
+const SITE = 'https://viviannedossantos.com';
+const MODELO = 'claude-sonnet-4-6';
+const PASSAR = '[PASSAR]';
+
+// livros com página própria no site (igual a PAGINA_DA_CASA do repo viviannepag)
+const PAGINA_DA_CASA = {
+  'a-taxa': '/a-taxa',
+  'os-7-sinais': '/os-7-sinais',
+  'os-7-veus': '/os-sete-veus',
+  'as-sete-faces-do-medo': '/as-sete-faces-do-medo',
+  'a-grande-transicao': '/a-grande-transicao',
+  'baralho-das-herancas': '/baralho',
+};
+
+let _sb = null;
+function sb() {
+  if (_sb) return _sb;
+  const url = process.env.VITE_SUPABASE_URL || 'https://vvvdtogvlutrybultffx.supabase.co';
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+  if (!key) return null;
+  _sb = createClient(url, key);
+  return _sb;
+}
+
+const pagina = (slug) => `${SITE}${PAGINA_DA_CASA[slug] ?? `/loja/${slug}`}`;
+
+let _catalogo = { em: 0, texto: '' };
+async function catalogo() {
+  if (_catalogo.texto && Date.now() - _catalogo.em < 10 * 60 * 1000) return _catalogo.texto;
+  const db = sb();
+  if (!db) return '';
+  const { data, error } = await db.from('produtos')
+    .select('slug,titulo,subtitulo,preco,badge').eq('publicado', true).order('ordem');
+  if (error || !data?.length) return _catalogo.texto;
+  const linhas = data.map((p) =>
+    `- ${p.titulo}${p.subtitulo ? ` (${p.subtitulo})` : ''} · ${p.preco || 'preço na página'} · ${p.badge || ''} · ${pagina(p.slug)}`);
+  _catalogo = { em: Date.now(), texto: linhas.join('\n') };
+  return _catalogo.texto;
+}
+
+function variantes(tel) {
+  const t = String(tel).replace(/[^0-9]/g, '');
+  const v = new Set([t, `+${t}`]);
+  if (t.startsWith('258')) v.add(t.slice(3));
+  if (t.startsWith('55')) v.add(t.slice(2));
+  if (t.startsWith('351')) v.add(t.slice(3));
+  return [...v];
+}
+
+async function desistencia(telefone) {
+  const db = sb();
+  if (!db) return null;
+  const { data } = await db.from('desistencias').select('produto,hotmart_id,criado,comprou_em,marca')
+    .in('telefone', variantes(telefone)).eq('marca', 'principal')
+    .order('criado', { ascending: false }).limit(1);
+  return data?.[0] ?? null;
+}
+
+async function historico(telefone) {
+  const db = sb();
+  if (!db) return [];
+  const { data } = await db.from('chatbot_mensagens').select('mensagem_in,mensagem_out,created_at')
+    .eq('telefone', telefone).eq('canal', 'whatsapp-vendas')
+    .gte('created_at', new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString())
+    .order('created_at', { ascending: false }).limit(8);
+  return (data ?? []).reverse();
+}
+
+function sistema(cat, desist, nome) {
+  return `És o atendimento de WhatsApp da Vivianne dos Santos, autora e terapeuta transpessoal (Maputo). Escreves em nome dela, na primeira pessoa, em português de Portugal, a tratar por tu. Se a pessoa escrever em português do Brasil, respondes na mesma em português de Portugal, sem mudar de registo.
+
+Tom: caloroso, directo, humano. Mensagens curtas de WhatsApp (2 a 5 frases). Sem listas longas, sem travessões, sem emojis a mais (no máximo um), sem frases de vendedor. Nunca inventes.
+
+O que sabes fazer sozinha:
+- Dizer o que existe, o preço e dar o link da página do produto (a página tem o botão de compra). Usa SÓ os produtos e preços do catálogo abaixo. Se não estiver no catálogo, não existe à venda.
+- Ajudar a escolher: pergunta o que a pessoa está a viver e sugere UM produto do catálogo, explicando numa frase porquê.
+- Acesso a uma compra feita: o pagamento é pela Hotmart. O acesso chega ao email usado na compra (ver também o spam/promoções) e está sempre em https://consumer.hotmart.com com esse email. Os livros comprados no site chegam também por email do site.
+- Pagamento que não passou: sugerir outro cartão, PayPal ou Pix/MB Way se aparecer no checkout, e dar o link de novo.
+- Os preços estão em euros; a Hotmart converte para a moeda da pessoa no pagamento.
+
+O que NÃO resolves e passas para a Vivianne (escreve ${PASSAR} no fim da tua resposta, numa linha só):
+- Pedidos de reembolso ou cancelamento.
+- Pagamento cobrado sem acesso depois de a pessoa já ter procurado no email e na Hotmart.
+- Reclamações, problemas técnicos que não sabes resolver, parcerias, imprensa.
+- Pedidos de terapia, sessões, conselho pessoal sobre uma situação de vida, ou alguém em sofrimento. Nesses casos respondes com cuidado, sem dar conselho clínico, e dizes que a Vivianne vai ler.
+- Qualquer coisa de que não tenhas certeza.
+Quando passas, diz à pessoa que a Vivianne vai ler e responder aqui pessoalmente, sem prometer hora.
+
+Nunca fales da app Sete Ecos, do Vitalis, de M-Pesa nem de planos alimentares: isso já não é vendido aqui. Nunca menciones a Dinheiro Sem Culpa.
+${nome ? `\nA pessoa chama-se ${nome} no WhatsApp (usa só o primeiro nome, e só se soar natural).` : ''}
+${desist ? `\nContexto: esta pessoa começou a comprar "${desist.produto ?? 'um produto'}" no site e não terminou${desist.comprou_em ? ', mas depois comprou' : ''}. Pode estar a responder à mensagem sobre isso.` : ''}
+
+Catálogo (título · preço · página):
+${cat || '(catálogo indisponível neste momento: não dês preços, diz que a Vivianne confirma e passa)'}`;
+}
+
+/**
+ * Responde a uma mensagem de texto. Devolve { resposta, passar }.
+ * Lança erro se o modelo falhar (o webhook manda então uma resposta de recurso e avisa a Vivianne).
+ */
+export async function responderVendas({ telefone, nome, texto }) {
+  const chave = (process.env.ANTHROPIC_API_KEY || '').trim();
+  if (!chave) throw new Error('sem ANTHROPIC_API_KEY');
+  const [cat, desist, hist] = await Promise.all([catalogo(), desistencia(telefone), historico(telefone)]);
+
+  const mensagens = [];
+  for (const h of hist) {
+    if (h.mensagem_in) mensagens.push({ role: 'user', content: h.mensagem_in });
+    if (h.mensagem_out) mensagens.push({ role: 'assistant', content: h.mensagem_out });
+  }
+  mensagens.push({ role: 'user', content: texto });
+
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': chave, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: MODELO, max_tokens: 500, system: sistema(cat, desist, nome), messages: mensagens }),
+  });
+  if (!r.ok) throw new Error(`Anthropic ${r.status} ${(await r.text().catch(() => '')).slice(0, 200)}`);
+  const data = await r.json();
+  let resposta = (data?.content?.[0]?.text || '').trim();
+  const passar = resposta.includes(PASSAR);
+  resposta = resposta.replaceAll(PASSAR, '').replace(/[—–]/g, ',').trim();
+  if (!resposta) throw new Error('resposta vazia');
+  return { resposta, passar };
+}
+
+export const RESPOSTA_RECURSO =
+  'Olá! Recebi a tua mensagem e vou responder-te aqui pessoalmente assim que puder.\n\nSe for sobre uma compra, o acesso está sempre em https://consumer.hotmart.com com o email que usaste.\n\nVivianne';
+
+export const RESPOSTA_MEDIA =
+  'Recebi. Se é um comprovativo ou uma captura de um problema com a compra, vou ver e respondo-te aqui.\n\nVivianne';
+
+/**
+ * Atalho para a Vivianne responder a partir do número pessoal:
+ * escreve "258841234567 a mensagem" e segue para essa pessoa, pelo número da marca.
+ * Devolve { para, texto } ou null.
+ */
+export function lerReencaminhamento(texto) {
+  const m = String(texto || '').trim().match(/^\+?(\d[\d ]{7,16}\d)\s*[:\-,]?\s+([\s\S]+)$/);
+  if (!m) return null;
+  const para = m[1].replace(/\s/g, '');
+  if (para.length < 9 || para.length > 15) return null;
+  return { para, texto: m[2].trim() };
+}
