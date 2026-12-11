@@ -27,6 +27,8 @@ function sb() {
   return _sb;
 }
 
+const EMAIL = /[^\s@<>()"',;:]{1,64}@[^\s@<>()"',;:]{1,190}\.[a-z]{2,}/gi;
+
 export const falaDoRefugio = (texto) => /ref[uú]gio/i.test(String(texto || ''));
 
 async function historico(telefone) {
@@ -43,10 +45,19 @@ async function historico(telefone) {
 export async function conversaDoRefugio(telefone, texto) {
   const hist = await historico(telefone).catch(() => []);
   if (hist.length || falaDoRefugio(texto)) return hist;
+  // quem escreve só o email (sem dizer "Refúgio") e esse email é de alguém do Refúgio
+  const emails = (String(texto || '').match(EMAIL) || []).map((e) => e.toLowerCase().replace(/[.]+$/, ''));
+  const db = sb();
+  if (emails.length && db) {
+    const [c, i] = await Promise.all([
+      db.from('rda_compras').select('email').in('email', emails).limit(1),
+      db.from('rda_inicio').select('email').in('email', emails).limit(1),
+    ]).catch(() => [{}, {}]);
+    if (c?.data?.length || i?.data?.length) return hist;
+  }
   return null;
 }
 
-const EMAIL = /[^\s@<>()"',;:]{1,64}@[^\s@<>()"',;:]{1,190}\.[a-z]{2,}/gi;
 
 // o último email que a pessoa escreveu na conversa
 function ultimoEmail(hist, texto) {
