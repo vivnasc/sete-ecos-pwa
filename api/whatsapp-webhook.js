@@ -19,6 +19,7 @@
 import crypto from 'node:crypto';
 import { gerarResposta, COACH_NUMERO } from './_lib/chatbot-respostas.js';
 import { logMensagem } from './_lib/chatbot-log.js';
+import { conversaDoRefugio, responderRefugio, RESPOSTA_RECURSO_REFUGIO, RESPOSTA_MEDIA_REFUGIO } from './_lib/atendimento-refugio.js';
 import { responderVendas, RESPOSTA_RECURSO, RESPOSTA_MEDIA, lerReencaminhamento, ehMensagemDeSistema } from './_lib/atendimento-vendas.js';
 
 const VERIFY_TOKEN = (process.env.WHATSAPP_VERIFY_TOKEN || 'seteecos2026').trim();
@@ -494,12 +495,17 @@ export default async function handler(req, res) {
       const mTeste = corpoTxt.match(/^teste[:\s]+([\s\S]+)$/i);
       if (mTeste) {
         let resp = RESPOSTA_RECURSO, passarT = false, erroT = null;
-        try { ({ resposta: resp, passar: passarT } = await responderVendas({ telefone: 'teste-vivianne', nome: '', texto: mTeste[1].trim() })); }
+        // "teste" a falar do Refúgio (ou a continuar uma conversa de teste do Refúgio) vai para o atendimento do Refúgio
+        const histT = await conversaDoRefugio('teste-vivianne', mTeste[1].trim()).catch(() => null);
+        try {
+          if (histT) ({ resposta: resp, passar: passarT } = await responderRefugio({ telefone: 'teste-vivianne', nome: '', texto: mTeste[1].trim(), hist: histT }));
+          else ({ resposta: resp, passar: passarT } = await responderVendas({ telefone: 'teste-vivianne', nome: '', texto: mTeste[1].trim() }));
+        }
         catch (e) { erroT = e.message; }
         const envT = await enviarMensagem(from, `${resp}${passarT ? '\n\n(teste: aqui passava para ti)' : ''}${erroT ? `\n\n(teste: o atendimento falhou: ${erroT.slice(0, 120)})` : ''}`);
         await logMensagem({ telefone: 'teste-vivianne', nome: 'teste', mensagemIn: mTeste[1].trim(),
           mensagemOut: envT.ok ? resp : `[NÃO ENVIADA: ${envT.error || 'erro'}] ${resp}`,
-          chave: erroT ? 'teste_erro' : 'teste', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
+          chave: erroT ? 'teste_erro' : 'teste', notificouCoach: false, canal: histT ? 'whatsapp-refugio' : 'whatsapp-vendas' }).catch(() => {});
         return res.status(200).send('OK');
       }
       const reenc = lerReencaminhamento(corpoTxt);
@@ -530,6 +536,35 @@ export default async function handler(req, res) {
     // Desde dez. 2026 o número é o WhatsApp de vendas da Vivianne dos Santos e o Vitalis já não existe:
     // toda a gente é atendida aqui. O robô antigo da Sete Ecos e as atualizações de plano saíram.
     const textoIn = (message.text?.body || '').trim();
+
+    // ===== REFÚGIO DA ALMA =====
+    // O mesmo número atende o Refúgio da Alma (orefugiodaalma.com): conversas que falam do Refúgio,
+    // ou de quem já falou com esse atendimento nos últimos 3 dias. Canal próprio, nunca se mistura com as vendas.
+    const histRefugio = ehMensagemDeSistema(textoIn) ? null : await conversaDoRefugio(from, textoIn).catch(() => null);
+    if (histRefugio) {
+      if (!textoIn) {
+        const env = await enviarMensagem(from, RESPOSTA_MEDIA_REFUGIO);
+        const av = await notificarVivianne(from, nome, `[Refúgio da Alma] Enviou ${messageType}.`, true).catch(() => ({ ok: false }));
+        await logMensagem({ telefone: from, nome, mensagemIn: `[${messageType}]`,
+          mensagemOut: env.ok ? RESPOSTA_MEDIA_REFUGIO : `[NÃO ENVIADA: ${env.error || 'erro'}] ${RESPOSTA_MEDIA_REFUGIO}`,
+          chave: 'refugio_media', notificouCoach: Boolean(av.ok), canal: 'whatsapp-refugio' }).catch(() => {});
+        return res.status(200).send('OK');
+      }
+      let resposta = RESPOSTA_RECURSO_REFUGIO, passar = true, erro = null, codigo = null;
+      try { ({ resposta, passar, codigo } = await responderRefugio({ telefone: from, nome, texto: textoIn, hist: histRefugio })); }
+      catch (e) { erro = e.message; console.error('Atendimento do Refúgio falhou:', e.message); }
+      const env = await enviarMensagem(from, resposta);
+      let av = { ok: false };
+      if (passar) {
+        av = await notificarVivianne(from, nome, `[Refúgio da Alma] Mensagem: "${textoIn.slice(0, 500)}"\nRespondi: "${resposta.slice(0, 300)}"${erro ? '\n(o atendimento automático falhou)' : ''}`, true).catch(() => ({ ok: false }));
+      }
+      const chave = erro ? 'refugio_erro' : codigo ? (codigo.ok ? 'refugio_codigo' : 'refugio_codigo_falhou') : (passar ? 'refugio_passar' : 'refugio');
+      await logMensagem({ telefone: from, nome, mensagemIn: textoIn,
+        mensagemOut: env.ok ? resposta : `[NÃO ENVIADA: ${env.error || 'erro'}] ${resposta}`,
+        chave, notificouCoach: Boolean(av.ok), canal: 'whatsapp-refugio' }).catch(() => {});
+      return res.status(200).send('OK');
+    }
+
     if (!textoIn) {
       const env = await enviarMensagem(from, RESPOSTA_MEDIA);
       const av = await notificarVivianne(from, nome, `Enviou ${messageType}.`, true).catch(() => ({ ok: false }));
