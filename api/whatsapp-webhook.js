@@ -579,9 +579,16 @@ export default async function handler(req, res) {
         chave: 'vendas_sistema', notificouCoach: false, canal: 'whatsapp-vendas' }).catch(() => {});
       return res.status(200).send('OK');
     }
-    let resposta = RESPOSTA_RECURSO, passar = true, erro = null;
-    try { ({ resposta, passar } = await responderVendas({ telefone: from, nome, texto: textoIn })); }
+    let resposta = RESPOSTA_RECURSO, passar = true, erro = null, msgPessoal = false;
+    try { ({ resposta, passar, pessoal: msgPessoal } = await responderVendas({ telefone: from, nome, texto: textoIn })); }
     catch (e) { erro = e.message; console.error('Atendimento de vendas falhou:', e.message); }
+    // mensagem pessoal (família, trabalho, fornecedores): o atendimento não responde, só reencaminha à Vivianne
+    if (msgPessoal) {
+      const av = await notificarVivianne(from, nome, `Mensagem pessoal (o atendimento não respondeu): "${textoIn.slice(0, 500)}"`, true).catch(() => ({ ok: false }));
+      await logMensagem({ telefone: from, nome, mensagemIn: textoIn, mensagemOut: '[sem resposta: mensagem pessoal]',
+        chave: 'vendas_pessoal', notificouCoach: Boolean(av.ok), canal: 'whatsapp-vendas' }).catch(() => {});
+      return res.status(200).send('OK');
+    }
     const env = await enviarMensagem(from, resposta);
     // notificouCoach = o aviso SAIU mesmo; um pedido passado com aviso falhado fica visível no painel
     let av = { ok: false };

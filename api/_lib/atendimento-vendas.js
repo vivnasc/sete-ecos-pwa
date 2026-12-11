@@ -17,6 +17,7 @@ import { createClient } from '@supabase/supabase-js';
 const SITE = 'https://viviannedossantos.com';
 const MODELO = 'claude-sonnet-4-6';
 const PASSAR = '[PASSAR]';
+const PESSOAL = '[PESSOAL]';
 
 // livros com página própria no site (igual a PAGINA_DA_CASA do repo viviannepag)
 const PAGINA_DA_CASA = {
@@ -147,6 +148,8 @@ O que sabes fazer sozinho:
 - Pagamento que não passou: sugerir outro cartão, PayPal ou Pix/MB Way se aparecer no checkout, e dar o link de novo.
 - Os preços estão em euros; a Hotmart converte para a moeda da pessoa no pagamento.
 
+Mensagens pessoais: este número também é usado por pessoas que conhecem a Vivianne (família, amigos, funcionários, fornecedores, colegas, alguém que lhe deve ou a quem ela deve). Se a mensagem não é sobre livros, ebooks, guias, cursos ou uma compra feita a ela (por exemplo "ainda não recebi, Boss" sobre um pagamento ou uma encomenda dela, um recado, um assunto de família ou de trabalho), NÃO respondes: escreves só ${PESSOAL} e mais nada. Na dúvida entre cliente e pessoa conhecida, escreves ${PESSOAL}. Se o histórico mostra que já respondeste a uma pessoa conhecida por engano, escreves ${PESSOAL}.
+
 O que NÃO resolves e passas para a Vivianne (escreve ${PASSAR} no fim da tua resposta, numa linha só):
 - Pedidos de reembolso ou cancelamento.
 - Pagamento cobrado sem acesso depois de a pessoa já ter procurado no email e na Hotmart.
@@ -190,6 +193,8 @@ export async function responderVendas({ telefone, nome, texto }) {
   if (!r.ok) throw new Error(`Anthropic ${r.status} ${(await r.text().catch(() => '')).slice(0, 200)}`);
   const data = await r.json();
   let resposta = (data?.content?.[0]?.text || '').trim();
+  // mensagem pessoal (não é de cliente): não se responde, só se avisa a Vivianne
+  if (resposta.includes(PESSOAL)) return { resposta: '', passar: true, pessoal: true };
   const passar = resposta.includes(PASSAR);
   resposta = resposta.replaceAll(PASSAR, '').replace(/[—–]/g, ',').replace(/\*\s+([,.;:!?])/g, '*$1').trim();
   if (!resposta) throw new Error('resposta vazia');
