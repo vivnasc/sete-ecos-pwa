@@ -93,7 +93,7 @@ Nunca fale de outras marcas, autores, livros ou projetos, nem diga quem está po
 Como se entra no Refúgio:
 1. Abrir ${SITE}/app no celular.
 2. Escrever o email usado na compra da Hotmart.
-3. Chega por email um código de 6 números (remetente Refúgio da Alma). Escrever o código na app. O código vale por uma hora.
+3. Chega por email um código de 8 números (remetente Refúgio da Alma). Escrever o código na app. O código vale por uma hora.
 4. Para deixar à mão: no iPhone, Safari > Compartilhar > Adicionar à Tela de Início; no Android, menu do Chrome > Adicionar à tela inicial.
 Num celular novo é igual: o mesmo email, um código novo.
 
